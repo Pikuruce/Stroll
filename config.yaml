@@ -1,12 +1,41 @@
 window:
-  width: 192
-  height: 108
+  width: 1000
+  height: 700
   fullscreen: false
 
 audio:
-  master_volume: 0.8
-  bgm_volume: 0.5
-  se_volume: 1.0
+  master_volume: 1.0
+  bgm_volume: 1.0
+  se_volume: 0.7
+
+camera:
+  rotate_speed: 90.0
+  mouse_sensitivity: 50
+  distance: 20.0
+  height: 10.0
+  pitch_speed: 60.0
+  min_pitch: -60.0
+  max_pitch: 30.0
+  collision_margin: 0.5
+  return_speed: 60.0
+  constant_distance: true
+
+background:
+  start_x: 0
+  start_z: -50
+
+gravity:
+  force: -35
+
+player:
+  move_speed: 8.0
+  max_fall_speed: -15
+  jump_power: 15.0
+  inertia: 20.0
+
+map:
+  save_span: 40
+  bulk_load: false
 
 system:
   debug_mode: false
@@ -16,3 +45,4 @@ assets:
   - images/
   - objects/
   - sounds/
+  - font/
