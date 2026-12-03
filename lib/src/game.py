@@ -491,6 +491,24 @@ class Stroll(play.Play):
         if translated is not None:
             return translated
 
+        normalized_message = message.lower()
+        if "winerror 10060" in normalized_message or "timed out" in normalized_message:
+            self.logger.warning("Network connection timed out: %s", message)
+            return (
+                "ホストへのTCP接続がタイムアウトしました。"
+                "入力したTCPポートがホスト側のファイアウォールで許可されているか確認してください。"
+            )
+        if (
+            "winerror 10061" in normalized_message
+            or "actively refused" in normalized_message
+            or "connection refused" in normalized_message
+        ):
+            self.logger.warning("Network connection was refused: %s", message)
+            return (
+                "ホストへのTCP接続が拒否されました。"
+                "IP・ポート番号と、ホスト側でそのポートを待ち受けているか確認してください。"
+            )
+
         if any("\u3040" <= character <= "\u30ff" for character in message):
             return message
 
