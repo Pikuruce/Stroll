@@ -1,6 +1,7 @@
 from lib.src.components.character import Character
 from lib.src.components.object import Object
 from lib.src.composables.component_base import ComponentBase
+from lib.src.components.sprite_animator import motion_data
 from typing import Callable
 import math
 
@@ -16,6 +17,8 @@ class Terrain():
         self.previous_objects = []
         self.object_dict = {}
         self.object_prototypes: dict[str, Object] = {}
+        self.network_objects: dict[str, ComponentBase] = {}
+        self.active_section_index = 0
 
         self.auto_section = [
             self.sec1, self.sec2, self.sec3, self.sec4,
@@ -195,6 +198,10 @@ class Terrain():
                 for z in range(int(offset[2]) + int(point1[2]), int(offset[2]) + int(point1[2]) + int(point2[2] - point1[2]) + 1, step):
                     obj = self.getObjectPrototype(name).copy()
                     obj.setPos(x, y, z, init_pos=True)
+                    obj.network_id = (
+                        f"{name}:{x:.3f}:{y:.3f}:{z:.3f}"
+                    )
+                    self.network_objects[obj.network_id] = obj
                     obj.createCollider("box", debug=self.debug)
                     obj.collider.collision_np.node().setIntoCollideMask(self.game.terrain_mask)
                     obj_list.append(obj)
@@ -215,6 +222,8 @@ class Terrain():
         セーブポイントとなるDance_Flower(ゲームオブジェクト)を生成
         """
         flower = Character(self.game, "Dance_Flower", with_shadow=True)
+        flower.network_id = f"Dance_Flower:{self.section_count}"
+        self.network_objects[flower.network_id] = flower
         flower.setScale(1.5, 1.5, 1.5)
         flower.setCamera(self.game.cam)
         flower.createCollider(
@@ -314,9 +323,91 @@ class Terrain():
             # 最終セーブポイントに到達した場合
             self.game_objects = []
 
+        self.active_section_index = next_index
+
         # 現在のセクションセットと次のセットを表示
         for obj in self.previous_objects + self.game_objects:
             obj.node.show()
+
+    def getNetworkState(self) -> dict:
+        objects = []
+        for network_id, component in self.network_objects.items():
+            if component.self_func is None:
+                continue
+
+            position = component.getPos()
+            state = {
+                "id": network_id,
+                "position": [
+                    float(position.x),
+                    float(position.y),
+                    float(position.z),
+                ],
+            }
+            if component.animator is not None:
+                state["animation"] = [
+                    component.animator.direction,
+                    component.animator.motion,
+                ]
+            objects.append(state)
+
+        return {
+            "active_section": self.active_section_index,
+            "objects": objects,
+        }
+
+    def applyNetworkState(self, state: dict) -> None:
+        active_section = state.get("active_section")
+        if (
+            isinstance(active_section, int)
+            and not isinstance(active_section, bool)
+            and 0 <= active_section <= len(self.auto_section)
+        ):
+            while self.active_section_index < active_section:
+                self.advanceSection(self.active_section_index + 1)
+
+        objects = state.get("objects")
+        if not isinstance(objects, list):
+            return
+
+        for item in objects:
+            if not isinstance(item, dict):
+                continue
+            network_id = item.get("id")
+            position = item.get("position")
+            if (
+                not isinstance(network_id, str)
+                or not isinstance(position, list)
+                or len(position) != 3
+                or any(
+                    not isinstance(value, (int, float))
+                    or not math.isfinite(value)
+                    for value in position
+                )
+            ):
+                continue
+
+            component = self.network_objects.get(network_id)
+            if component is None:
+                continue
+            component.setPos(*position)
+
+            animation = item.get("animation")
+            if (
+                isinstance(animation, list)
+                and len(animation) == 2
+                and all(isinstance(value, str) for value in animation)
+                and component.animator is not None
+                and animation[0]
+                in motion_data.get(component.animator.name, {})
+                and animation[1]
+                in motion_data[component.animator.name][animation[0]]
+                and tuple(animation) != (
+                    component.animator.direction,
+                    component.animator.motion,
+                )
+            ):
+                component.animator.play(*animation)
 
     def flowerSEFunc(self, section_count: int):
         """
@@ -858,9 +949,23 @@ class Terrain():
         obj.extend(self.plane(name="Grass", offset=(-2, 24, 0), point1=(0, 0, 0), point2=(4, 12, 0)))
         return obj
 
-    def update(self, dt: float):
+    def update(self, dt: float, run_logic: bool = True):
         """
         game.pyのupdate関数で呼ばれる関数
         """
         for obj in self.getGameObjects():
-            obj.update(dt)
+            obj.update(dt, run_logic=run_logic)
+
+    def remove(self) -> None:
+        components = set(self.network_objects.values())
+        components.update(self.object_prototypes.values())
+        for objects in self.object_dict.values():
+            components.update(objects)
+        components.update(self.previous_objects)
+        components.update(self.game_objects)
+        for component in components:
+            component.remove()
+
+        self.network_objects.clear()
+        self.object_prototypes.clear()
+        self.object_dict.clear()

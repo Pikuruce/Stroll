@@ -58,6 +58,13 @@ class KeyboardController(DirectObject):
                 self.ignore_until_release.discard(action)
             return
 
+        if not self.permission:
+            if not is_pressed:
+                self.keys[action] = False
+                self.press_times[action] = 0.0
+                self.last_repeat_times[action] = 0.0
+            return
+
         current_time = self.clock.get_frame_time()
 
         if is_pressed:
@@ -137,6 +144,11 @@ class KeyboardController(DirectObject):
         入力イベントの発火許可設定
         """
         self.permission = permission
+        if not permission:
+            for action in self.keys:
+                self.keys[action] = False
+                self.press_times[action] = 0.0
+                self.last_repeat_times[action] = 0.0
 
     def destroy(self) -> None:
         """

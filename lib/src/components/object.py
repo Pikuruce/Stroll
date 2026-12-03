@@ -73,7 +73,7 @@ class Object(ComponentBase):
 
         return model
 
-    def update(self, dt: float) -> None:
-        super().update(dt)
+    def update(self, dt: float, run_logic: bool = True) -> None:
+        super().update(dt, run_logic=run_logic)
         if self.animator is not None:
             self.animator.update(dt)
