@@ -293,6 +293,7 @@ class SelectScreen:
             self.prompt_widgets[1].enterText("")
             self.prompt_widgets[1].setFocus()
             return
+        self.keyboard_controller.ignoreNextPress("select")
         self.closePrompt()
 
     def cancelPrompt(self) -> None:
