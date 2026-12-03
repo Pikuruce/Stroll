@@ -1,5 +1,4 @@
 from direct.gui.OnscreenImage import OnscreenImage
-from direct.gui.DirectButton import DirectButton
 from direct.gui.DirectEntry import DirectEntry
 import lib.utils.asset_path as path
 from lib.src.components.keyboard_controller import KeyboardController
@@ -61,7 +60,7 @@ class SelectScreen:
         self.items: list[OnscreenText] = []
         self.funcs: list[Callable[[], None] | None] = []
         self.prompt_widgets = []
-        self.prompt_callback: Callable[[str], None] | None = None
+        self.prompt_callback: Callable[[str], bool | None] | None = None
         self.prompt_cancel_callback: Callable[[], None] | None = None
 
         self.keyboard_controller = KeyboardController(self.base)
@@ -237,7 +236,7 @@ class SelectScreen:
     def openPrompt(
         self,
         text: str,
-        callback: Callable[[str], None],
+        callback: Callable[[str], bool | None],
         cancel_callback: Callable[[], None],
     ) -> None:
         self.closeScreen()
@@ -257,36 +256,44 @@ class SelectScreen:
             DirectEntry(
                 parent=self.base.aspect2d,
                 initialText="",
+                entryFont=self.game_font,
                 scale=0.06,
                 width=22,
                 pos=(-0.65, 0, 0),
                 focus=1,
                 command=self.submitPrompt,
             ),
-            DirectButton(
+            OnscreenText(
                 parent=self.base.aspect2d,
-                text="参加",
-                scale=0.05,
-                pos=(0.25, 0, -0.2),
-                command=self.submitPrompt,
+                text="キャンセル（Escape）",
+                scale=0.045,
+                pos=(0, -0.2),
+                fg=(1, 1, 0, 1),
+                font=self.game_font,
+                align=TextNode.ACenter,
             ),
-            DirectButton(
+            OnscreenText(
                 parent=self.base.aspect2d,
-                text="キャンセル",
-                scale=0.05,
-                pos=(-0.25, 0, -0.2),
-                command=self.cancelPrompt,
+                text="参加（Enter）",
+                scale=0.045,
+                pos=(0, -0.32),
+                fg=(1, 1, 0, 1),
+                font=self.game_font,
+                align=TextNode.ACenter,
             ),
         ]
+        self.base.accept("escape", self.cancelPrompt)
 
     def submitPrompt(self, *_args) -> None:
         if len(self.prompt_widgets) < 2:
             return
         value = self.prompt_widgets[1].get().strip()
         callback = self.prompt_callback
+        if callback is not None and callback(value) is False:
+            self.prompt_widgets[1].enterText("")
+            self.prompt_widgets[1].setFocus()
+            return
         self.closePrompt()
-        if callback is not None:
-            callback(value)
 
     def cancelPrompt(self) -> None:
         callback = self.prompt_cancel_callback
@@ -294,7 +301,13 @@ class SelectScreen:
         if callback is not None:
             callback()
 
+    def setPromptText(self, text: str) -> None:
+        if self.prompt_widgets:
+            self.prompt_widgets[0].setText(text)
+
     def closePrompt(self) -> None:
+        if self.prompt_widgets:
+            self.base.ignore("escape")
         for widget in self.prompt_widgets:
             widget.destroy()
         self.prompt_widgets.clear()

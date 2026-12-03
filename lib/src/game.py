@@ -15,6 +15,7 @@ class Stroll(play.Play):
         super().__init__()
 
         self.network_session = None
+        self.pending_join: tuple[str, str] | None = None
         self.network_status_text = None
         self.host_addresses: list[str] = []
         self.network_warning: str | None = None
@@ -116,56 +117,76 @@ class Stroll(play.Play):
         self.select_screen.addItem("戻る", self.showGameModeMenu)
         self.select_screen.openScreen()
 
-    def promptRoomCode(self) -> None:
+    def promptRoomCode(self, error: str | None = None) -> None:
+        self.current_menu = "join"
+        prompt = "6文字の合言葉を入力してください"
+        if error:
+            prompt = f"{prompt}\n{error}"
         self.select_screen.openPrompt(
-            "6文字の合言葉を入力してください",
+            prompt,
             self.connectByRoomCode,
             self.showJoinMenu,
         )
 
-    def promptHostAddress(self) -> None:
+    def promptHostAddress(self, error: str | None = None) -> None:
+        self.current_menu = "join"
+        prompt = "ホストのIPv4アドレスを入力してください（ポート番号は省略可）"
+        if error:
+            prompt = f"{prompt}\n{error}"
         self.select_screen.openPrompt(
-            "ホストのIPv4アドレスを入力してください（ポート番号は省略可）",
+            prompt,
             self.connectByHostAddress,
             self.showJoinMenu,
         )
 
-    def connectByRoomCode(self, room_code: str) -> None:
+    def connectByRoomCode(self, room_code: str) -> bool:
         room_code = room_code.strip().upper()
         if (
             len(room_code) != 6
             or not room_code.isascii()
             or not room_code.isalnum()
         ):
-            self.showJoinMenu()
-            self.select_screen.setExplain("6文字の合言葉を入力してください")
-            return
+            self.select_screen.setPromptText(
+                "6文字の半角英数字で入力してください"
+            )
+            return False
 
+        self.pending_join = ("code", room_code)
         self.network_session = RoomClient()
         self.network_session.connectByCode(room_code)
         self.showConnectingMenu("LAN内のルームを検索しています...")
+        return True
 
-    def connectByHostAddress(self, address: str) -> None:
+    def connectByHostAddress(self, address: str) -> bool:
         address = address.strip()
         host = address
         port = 50000
         if ":" in address:
             host, port_text = address.rsplit(":", 1)
-            if not port_text.isdigit() or not 1 <= int(port_text) <= 65535:
-                self.showJoinMenu()
-                self.select_screen.setExplain("有効なポート番号を入力してください")
-                return
+            if (
+                not port_text.isascii()
+                or not port_text.isdigit()
+                or len(port_text) > 5
+                or not 1 <= int(port_text) <= 65535
+            ):
+                self.select_screen.setPromptText(
+                    "有効なポート番号を入力してください"
+                )
+                return False
             port = int(port_text)
 
         host = parseIPv4(host)
         if host is None:
-            self.showJoinMenu()
-            self.select_screen.setExplain("有効なIPv4アドレスを入力してください")
-            return
+            self.select_screen.setPromptText(
+                "有効なIPv4アドレスを入力してください"
+            )
+            return False
 
+        self.pending_join = ("ip", address)
         self.network_session = RoomClient()
         self.network_session.connectByIP(host, port)
         self.showConnectingMenu(f"{host}:{port} に接続しています...")
+        return True
 
     def showConnectingMenu(self, message: str) -> None:
         self.current_menu = "connecting"
@@ -178,16 +199,19 @@ class Stroll(play.Play):
         if self.network_session is not None:
             self.network_session.close()
             self.network_session = None
+        self.pending_join = None
         self.showJoinMenu()
 
     def startOffline(self) -> None:
         self.network_session = None
+        self.pending_join = None
         self.network_role = None
         self.network_mode = None
         self.local_player_id = "local"
         self._startGame()
 
     def startOnlineHost(self, mode: str) -> None:
+        self.pending_join = None
         self.network_session = RoomHost(mode)
         self.host_addresses = getLocalIPv4Addresses()
         self.network_session.start()
@@ -262,6 +286,7 @@ class Stroll(play.Play):
         if self.network_session is not None:
             self.network_session.close()
             self.network_session = None
+        self.pending_join = None
         if self.network_status_text is not None:
             self.network_status_text.destroy()
             self.network_status_text = None
@@ -361,11 +386,9 @@ class Stroll(play.Play):
                     self.select_screen.setExplain(str(payload))
                 elif event == "error":
                     message = self._networkErrorText(payload)
-                    self.network_session.close()
-                    self.network_session = None
-                    self.showJoinMenu()
-                    self.select_screen.setExplain(message)
+                    self._handleJoinFailure(message)
                 elif event == "welcome":
+                    self.pending_join = None
                     self.network_role = "client"
                     self.network_mode = payload["mode"]
                     self.local_player_id = payload["player_id"]
@@ -391,7 +414,10 @@ class Stroll(play.Play):
                         payload["state"],
                     )
                 elif event == "disconnected":
-                    self.setNetworkStatus("ホストとの接続が切れました")
+                    if self.pending_join is not None:
+                        self._handleJoinFailure("ホストとの接続が切れました")
+                    elif self.network_role == "client" and not self.title:
+                        self.setNetworkStatus("ホストとの接続が切れました")
 
         if self.title or self.player is None:
             return
@@ -415,6 +441,24 @@ class Stroll(play.Play):
             self._refreshHostStatus()
         elif self.network_role == "client":
             session.send({"type": "snapshot", "state": state})
+
+    def _handleJoinFailure(self, message: str) -> None:
+        if self.network_session is not None:
+            self.network_session.close()
+            self.network_session = None
+
+        pending_join = self.pending_join
+        self.pending_join = None
+        if pending_join is None:
+            if self.network_role == "client" and not self.title:
+                self.setNetworkStatus(message)
+            else:
+                self.showJoinMenu()
+                self.select_screen.setExplain(message)
+        elif pending_join[0] == "code":
+            self.promptRoomCode(message)
+        else:
+            self.promptHostAddress(message)
 
     def _refreshHostStatus(self) -> None:
         if self.network_session is None or not hasattr(
