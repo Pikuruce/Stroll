@@ -11,7 +11,7 @@ class SpriteAnimator:
         node: NodePath,
         name: str,
         json_data: dict[str, Any],
-        is_3d: bool,
+        is_3d: bool = False,
     ):
         self.node = node
         self.stage = TextureStage.getDefault()

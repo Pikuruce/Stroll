@@ -18,9 +18,8 @@
 
 | タイトル画面の操作 | キー |
 |---|---|
-| 項目選択 | `W` `S` |
-| 設定の ON・OFF 切替 | `A` `D` |
-| ゲーム開始 | "Start"に合わせた状態で `Space` |
+| 項目選択 | `↑` `↓` |
+| 選択・設定の切替 | `Enter` |
 | 全画面表示 | `F11` |
 | ゲーム終了 | `Esc` |
 
@@ -147,11 +146,19 @@ Stroll/
 └── lib/
     ├── src/
     │   ├── components/
+    │   │   ├── character.py
     │   │   ├── collider.py
     │   │   ├── game_object.py
+    │   │   ├── keyboard_controller.py
+    │   │   ├── object.py
+    │   │   ├── select_screen.py
     │   │   ├── sprite_animator.py
     │   │   ├── terrain.py
     │   │   └── title_screen.py
+    │   ├── composables/
+    │   │   └── component_base.py
+    │   ├── pages/
+    │   │   └── play.py
     │   └── game.py
     └── utils/
         ├── app_config.py

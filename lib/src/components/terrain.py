@@ -1,8 +1,8 @@
-import lib.src.components.game_object as go
+from lib.src.components.character import Character
+from lib.src.components.object import Object
+from lib.src.composables.component_base import ComponentBase
 from typing import Callable
 import math
-
-from panda3d.core import BitMask32
 
 class Terrain():
 
@@ -15,6 +15,7 @@ class Terrain():
         self.game_objects = []
         self.previous_objects = []
         self.object_dict = {}
+        self.object_prototypes: dict[str, Object] = {}
 
         self.auto_section = [
             self.sec1, self.sec2, self.sec3, self.sec4,
@@ -52,7 +53,7 @@ class Terrain():
         for obj in self.previous_objects + self.game_objects:
             obj.node.show()
 
-    def getGameObjects(self) -> list[go.GameObject]:
+    def getGameObjects(self) -> list[ComponentBase]:
         """
         保持している全オブジェクトを取得
         """
@@ -61,8 +62,8 @@ class Terrain():
     # 関数セット用関数
     def setFunc(
         self,
-        obj_list: list[go.GameObject],
-        func_factory: Callable[[], Callable[[go.GameObject, float], None]],
+        obj_list: list[ComponentBase],
+        func_factory: Callable[[], Callable[[ComponentBase, float], None]],
     ) -> None:
         """
         オブジェクトに個別の関数をセットする
@@ -75,7 +76,7 @@ class Terrain():
         target_vector: list[tuple[float, float, float]],
         loop: bool = False,
         speed: float = 1.0,
-    ) -> Callable[[go.GameObject, float], None]:
+    ) -> Callable[[ComponentBase, float], None]:
         """
         オブジェクトに個別でセットするための関数を返す関数
 
@@ -91,7 +92,7 @@ class Terrain():
         target_index = 1
         direction = 1
 
-        def func(target: go.GameObject, dt: float) -> None:
+        def func(target: ComponentBase, dt: float) -> None:
             nonlocal points, target_index, direction
 
             # 初回実行時に、初期位置と各目的地を計算する
@@ -172,7 +173,7 @@ class Terrain():
         プレイヤーとの衝突がきっかけで動き始めるオブジェクトのための関数
         """
         f = self.moveAround(target_vector, loop, speed)
-        def func(target: go.GameObject, dt: float) -> None:
+        def func(target: ComponentBase, dt: float) -> None:
             if target.on_collision or target.getPos() != target.init_pos:
                 f(target, dt)
         return func
@@ -184,7 +185,7 @@ class Terrain():
         point1: tuple[float, float, float],
         point2: tuple[float, float, float], 
         step: int=2
-        ) -> list[go.GameObject]:
+        ) -> list[ComponentBase]:
         """
         まとめて設置するための関数
         """
@@ -192,24 +193,28 @@ class Terrain():
         for x in range(int(offset[0]) + int(point1[0]), int(offset[0]) + int(point1[0]) + int(point2[0] - point1[0]) + 1, step):
             for y in range(int(offset[1]) + int(point1[1]) + self.section_count * self.save_span, int(offset[1]) + int(point1[1]) + int(point2[1] - point1[1]) + self.section_count * self.save_span + 1, step):
                 for z in range(int(offset[2]) + int(point1[2]), int(offset[2]) + int(point1[2]) + int(point2[2] - point1[2]) + 1, step):
-                    obj = go.GameObject(parent=self.game.render, loader=self.game.loader, name=name, is_3d=True)
+                    obj = self.getObjectPrototype(name).copy()
                     obj.setPos(x, y, z, init_pos=True)
                     obj.createCollider("box", debug=self.debug)
                     obj.collider.collision_np.node().setIntoCollideMask(self.game.terrain_mask)
                     obj_list.append(obj)
         return obj_list
 
+    def getObjectPrototype(self, name: str) -> Object:
+        """モデルを一度だけロードし、配置ごとにNodePathを複製する。"""
+        if name not in self.object_prototypes:
+            prototype = Object(self.game, name)
+            prototype.node.hide()
+            self.object_prototypes[name] = prototype
+
+        return self.object_prototypes[name]
+
     # キャラ(花)生成関数
-    def generateFlower(self, is_start: bool = False) -> go.GameObject:
+    def generateFlower(self, is_start: bool = False) -> ComponentBase:
         """
         セーブポイントとなるDance_Flower(ゲームオブジェクト)を生成
         """
-        flower = go.GameObject(
-            self.game.render,
-            self.game.loader,
-            "Dance_Flower",
-            False,
-        )
+        flower = Character(self.game, "Dance_Flower", with_shadow=True)
         flower.setScale(1.5, 1.5, 1.5)
         flower.setCamera(self.game.cam)
         flower.createCollider(
@@ -224,7 +229,7 @@ class Terrain():
         flower_section = self.section_count
         activated = False
 
-        def func(target: go.GameObject, dt: float) -> None:
+        def func(target: ComponentBase, dt: float) -> None:
             nonlocal activated
 
             # 毎フレーム呼ばれても、衝突時に一度だけ処理する
@@ -244,7 +249,7 @@ class Terrain():
         return flower
 
     # セーブ地帯追加
-    def generateSaveZone(self, is_start: bool = False) -> list[go.GameObject]:
+    def generateSaveZone(self, is_start: bool = False) -> list[ComponentBase]:
         """
         Dance_Flowerと地形をセットで生成
         """
@@ -317,7 +322,7 @@ class Terrain():
         """
         Dance_Flowerに触れたときに呼ばれる関数を返す関数
         """
-        def func(target: go.GameObject, dt: float) -> None:
+        def func(target: ComponentBase, dt: float) -> None:
             if section_count >= len(self.auto_section):
                 self.game.playSave()
                 self.game.gameClear()
@@ -337,26 +342,26 @@ class Terrain():
 
     # ステージ一覧
     # 直進
-    def sec1(self) -> list[go.GameObject]:
+    def sec1(self) -> list[ComponentBase]:
         obj = []
         obj.extend(self.plane(name="Grass", offset=(0, 10, 0), point1=(0, 0, 0), point2=(0, 20, 0)))
         return obj
 
     # 二段ジャンプ
-    def sec2(self) -> list[go.GameObject]:
+    def sec2(self) -> list[ComponentBase]:
         obj = []
         obj.extend(self.plane(name="Grass", offset=(0, 15, 0), point1=(0, 0, 0), point2=(0, 10, 0)))
         return obj
 
     # レッドブロック
-    def sec3(self) -> list[go.GameObject]:
+    def sec3(self) -> list[ComponentBase]:
         obj = []
         obj.extend(self.plane(name="Grass", offset=(0, 10, 0), point1=(0, 0, 0), point2=(0, 20, 0)))
         obj.extend(self.plane(name="Red", offset=(0, 20, 0), point1=(0, 0, 2), point2=(0, 6, 2)))
         return obj
 
     # 壁キック
-    def sec4(self) -> list[go.GameObject]:
+    def sec4(self) -> list[ComponentBase]:
         obj = []
         obj.extend(self.plane(name="Grass", offset=(0, 10, 0), point1=(0, 0, 0), point2=(0, 20, 0)))
         obj.extend(self.plane(name="Stone", offset=(0, 15, 0), point1=(-5, 0, 2), point2=(5, 0, 10)))
@@ -364,7 +369,7 @@ class Terrain():
         return obj
 
     # 動くブロック
-    def sec5(self) -> list[go.GameObject]:
+    def sec5(self) -> list[ComponentBase]:
         obj = []
         obj.extend(self.plane(name="Dart", offset=(0, 10, 0), point1=(0, 0, 0), point2=(0, 20, 0)))
         red1 = self.plane(name="Red", offset=(0, 10, 2), point1=(0, 0, 0), point2=(0, 0, 0))
@@ -378,7 +383,7 @@ class Terrain():
     # チュートリアル終了
     
     # 点在床
-    def sec6(self) -> list[go.GameObject]:
+    def sec6(self) -> list[ComponentBase]:
         obj = []
         obj.extend(self.plane(name="Dart", offset=(0, 10, 0), point1=(0, 0, 0), point2=(0, 20, 0), step=4))
         red = self.plane(name="Red", offset=(6, 10, 2), point1=(0, 0, 0), point2=(0, 20, 0), step=4)
@@ -390,7 +395,7 @@ class Terrain():
         return obj
 
     # 壁づたい
-    def sec7(self) -> list[go.GameObject]:
+    def sec7(self) -> list[ComponentBase]:
         obj = []
         obj.extend(self.plane(name="Stone", offset=(-2, 5, 0), point1=(0, 0, 0), point2=(0, 30, 16)))
         obj.extend(self.plane(name="Stone", offset=(-1, 5, 0), point1=(0, 0, 0), point2=(0, 30, 0), step=6))
@@ -398,7 +403,7 @@ class Terrain():
 
 
     # 動く床
-    def sec8(self) -> list[go.GameObject]:
+    def sec8(self) -> list[ComponentBase]:
         obj = []
         dart1 = self.plane(name="Grass", offset=(0, 6, 0), point1=(0, 0, 0), point2=(2, 2, 0))
         dart2 = self.plane(name="Grass", offset=(0, 6, 0), point1=(-8, 14, 4), point2=(-6, 16, 4))
@@ -421,7 +426,7 @@ class Terrain():
         return obj
 
     # Redよけ渡
-    def sec9(self) -> list[go.GameObject]:
+    def sec9(self) -> list[ComponentBase]:
         obj = []
         obj.extend(self.plane(name="Dart", offset=(-4, 10, 0), point1=(0, 0, 0), point2=(0, 20, 0)))
         obj.extend(self.plane(name="Dart", offset=(4, 10, 0), point1=(0, 0, 0), point2=(0, 20, 0)))
@@ -440,7 +445,7 @@ class Terrain():
         return obj
 
     # リフト
-    def sec10(self) -> list[go.GameObject]:
+    def sec10(self) -> list[ComponentBase]:
         obj = []
         obj.extend(self.plane(name="Stone", offset=(0, 15, 0), point1=(-5, 0, 2), point2=(5, 0, 10)))
         obj.extend(self.plane(name="Stone", offset=(0, 9, 0), point1=(0, 0, 6), point2=(0, 0, 14)))
@@ -454,7 +459,7 @@ class Terrain():
         return obj
 
     # ハードル走
-    def sec11(self) -> list[go.GameObject]:
+    def sec11(self) -> list[ComponentBase]:
         obj = []
         obj.extend(self.plane(name="Red", offset=(-2, 4, -2), point1=(0, 0, 0), point2=(4, 32, 0)))
         obj.extend(self.plane(name="Red", offset=(-2, 6, 2), point1=(0, 0, 0), point2=(0, 26, 0), step=6))
@@ -469,7 +474,7 @@ class Terrain():
         return obj
 
     # 迫り来る壁
-    def sec12(self) -> list[go.GameObject]:
+    def sec12(self) -> list[ComponentBase]:
         obj = []
         dart1 = self.plane(name="Dart", offset=(-2, 4, 0), point1=(0, 0, 0), point2=(4, 32, 0))
         self.setFunc(
@@ -487,7 +492,7 @@ class Terrain():
         return obj
 
     # 乗り継ぎリフト
-    def sec13(self) -> list[go.GameObject]:
+    def sec13(self) -> list[ComponentBase]:
         obj = []
         dart1 = self.plane(name="Dart", offset=(-2, 4, 0), point1=(0, 0, 0), point2=(0, 0, 0))
         self.setFunc(
@@ -517,7 +522,7 @@ class Terrain():
         return obj
 
     # 縄跳び
-    def sec14(self) -> list[go.GameObject]:
+    def sec14(self) -> list[ComponentBase]:
         obj = []
         dart = self.plane(name="Dart", offset=(-2, 4, 0), point1=(0, 0, 0), point2=(4, 2, 0))
         self.setFunc(
@@ -534,7 +539,7 @@ class Terrain():
         return obj
 
     # 半マス乗り
-    def sec15(self) -> list[go.GameObject]:
+    def sec15(self) -> list[ComponentBase]:
         obj = []
         obj.extend(self.plane(name="Stone", offset=(-2, 10, 0), point1=(0, 0, 0), point2=(0, 0, 0)))
         obj.extend(self.plane(name="Red", offset=(-1, 10, 2), point1=(0, 0, 0), point2=(0, 0, 0)))
@@ -545,7 +550,7 @@ class Terrain():
         return obj
 
     # 駆け足
-    def sec16(self) -> list[go.GameObject]:
+    def sec16(self) -> list[ComponentBase]:
         obj = []
         dart = self.plane(name="Dart", offset=(0, 4, 0), point1=(0, 0, 0), point2=(0, 0, 0))
         self.setFunc(
@@ -564,7 +569,7 @@ class Terrain():
         return obj
 
     # 壁よけ
-    def sec17(self) -> list[go.GameObject]:
+    def sec17(self) -> list[ComponentBase]:
         obj = []
         obj.extend(self.plane(name="Grass", offset=(-2, 4, 0), point1=(0, 0, 0), point2=(4, 32, 0)))
 
@@ -588,7 +593,7 @@ class Terrain():
         return obj
 
     # 柱
-    def sec18(self) -> list[go.GameObject]:
+    def sec18(self) -> list[ComponentBase]:
         obj = []
         obj.extend(self.plane(name="Stone", offset=(-4, 2, 2), point1=(0, 0, 0), point2=(0, 0, 6)))
         obj.extend(self.plane(name="Stone", offset=(4, 2, 2), point1=(0, 0, 0), point2=(0, 0, 6)))
@@ -615,7 +620,7 @@ class Terrain():
         return obj
 
     # マグマゾーン
-    def sec19(self) -> list[go.GameObject]:
+    def sec19(self) -> list[ComponentBase]:
         obj = []
         obj.extend(self.plane(name="Dart", offset=(-6, 4, -2), point1=(0, 0, 0), point2=(12, 32, 0)))
         obj.extend(self.plane(name="Stone", offset=(-4, 30, 0), point1=(0, 0, 0), point2=(2, 2, 0)))
@@ -629,7 +634,7 @@ class Terrain():
         return obj
 
     # 前後左右避け
-    def sec20(self) -> list[go.GameObject]:
+    def sec20(self) -> list[ComponentBase]:
         obj = []
         obj.extend(self.plane(name="Dart", offset=(0, 10, 0), point1=(0, 0, 0), point2=(0, 20, 0)))
         obj.extend(self.plane(name="Dart", offset=(8, 10, 4), point1=(0, 0, 0), point2=(0, 20, 0)))
@@ -662,7 +667,7 @@ class Terrain():
         return obj
 
     # 壁キックアスレチック
-    def sec21(self) -> list[go.GameObject]:
+    def sec21(self) -> list[ComponentBase]:
         obj = []
         obj.extend(self.plane(name="Stone", offset=(0, 4, 0), point1=(0, 0, 0), point2=(0, 0, 12), step=6))
         obj.extend(self.plane(name="Stone", offset=(-4, 10, 0), point1=(0, 0, 0), point2=(8, 0, 16)))
@@ -677,7 +682,7 @@ class Terrain():
         return obj
 
     # 隙間くぐり
-    def sec22(self) -> list[go.GameObject]:
+    def sec22(self) -> list[ComponentBase]:
         obj = []
         obj.extend(self.plane(name="Red", offset=(-4, 8, 0), point1=(0, 0, 0), point2=(8, 0, 4)))
         red1 = self.plane(name="Red", offset=(-4, 8, 12), point1=(0, 0, 0), point2=(8, 0, 6))
@@ -719,7 +724,7 @@ class Terrain():
         return obj
 
     # 馬飛び
-    def sec23(self) -> list[go.GameObject]:
+    def sec23(self) -> list[ComponentBase]:
         obj = []
         obj.extend(self.plane(name="Grass", offset=(0, 4, 0), point1=(0, 0, 0), point2=(0, 32, 0), step=6))
         obj.extend(self.plane(name="Red", offset=(0, 5, 1), point1=(0, 0, 0), point2=(0, 0, 0)))
@@ -731,7 +736,7 @@ class Terrain():
         return obj
 
     # 斜め
-    def sec24(self) -> list[go.GameObject]:
+    def sec24(self) -> list[ComponentBase]:
         obj = []
         obj.extend(self.plane(name="Grass", offset=(-2, 4, 0), point1=(0, 0, 0), point2=(4, 0, 0)))
         obj.extend(self.plane(name="Dart", offset=(-2, 6, 0), point1=(0, 0, 0), point2=(4, 12, 0)))
@@ -771,7 +776,7 @@ class Terrain():
         return obj
 
     # 不安定な足場にレーザー
-    def sec25(self) -> list[go.GameObject]:
+    def sec25(self) -> list[ComponentBase]:
         obj = []
         dart = self.plane(name="Dart", offset=(-2, 4, 0), point1=(0, 0, 0), point2=(4, 32, 0))
         obj.extend(self.plane(name="Red", offset=(-2, 4, -2), point1=(0, 0, 0), point2=(4, 32, 0)))
@@ -813,7 +818,7 @@ class Terrain():
         return obj
 
     # 上下挟み
-    def sec26(self) -> list[go.GameObject]:
+    def sec26(self) -> list[ComponentBase]:
         obj = []
         obj.extend(self.plane(name="Red", offset=(0, 4, -4), point1=(0, 0, 0), point2=(0, 32, 0)))
         obj.extend(self.plane(name="Red", offset=(0, 4, 10), point1=(0, 0, 0), point2=(0, 32, 0)))
@@ -846,7 +851,7 @@ class Terrain():
         return obj
 
     # おしまい
-    def secLast(self) -> list[go.GameObject]:
+    def secLast(self) -> list[ComponentBase]:
         obj = []
         obj.extend(self.plane(name="Stone", offset=(-2, 4, 0), point1=(0, 0, 0), point2=(4, 8, 0)))
         obj.extend(self.plane(name="Dart", offset=(-2, 14, 0), point1=(0, 0, 0), point2=(4, 8, 0)))
