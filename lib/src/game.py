@@ -229,6 +229,9 @@ class Stroll(play.Play):
         self.keyboard_controller.setPermission(True)
         self._network_elapsed = 0.0
         self.startGame()
+        self._awaiting_shared_spawn = (
+            self.network_role == "client" and self.network_mode == "coop"
+        )
 
         if self.network_role == "host":
             address_text = (
@@ -293,6 +296,7 @@ class Stroll(play.Play):
 
         self.network_role = None
         self.network_mode = None
+        self._awaiting_shared_spawn = False
         self.host_addresses = []
         self.network_warning = None
         self.local_player_id = "local"
@@ -335,6 +339,7 @@ class Stroll(play.Play):
     def _localPlayerState(self) -> dict:
         position = self.player.getPos()
         direction, motion = self.player.getAnimation()
+        facing_x, facing_y = self.player_facing
         return {
             "position": [
                 float(position.x),
@@ -343,6 +348,7 @@ class Stroll(play.Play):
             ],
             "direction": direction,
             "motion": motion,
+            "world_facing": [float(facing_x), float(facing_y)],
         }
 
     def _hostWorldState(self) -> dict:
@@ -387,6 +393,8 @@ class Stroll(play.Play):
                 elif event == "error":
                     message = self._networkErrorText(payload)
                     self._handleJoinFailure(message)
+                    if self.title and self.network_session is None:
+                        break
                 elif event == "welcome":
                     self.pending_join = None
                     self.network_role = "client"
@@ -417,9 +425,11 @@ class Stroll(play.Play):
                     if self.pending_join is not None:
                         self._handleJoinFailure("ホストとの接続が切れました")
                     elif self.network_role == "client" and not self.title:
-                        self.setNetworkStatus("ホストとの接続が切れました")
+                        self._handleJoinFailure("ホストとの接続が切れました")
+                    if self.title and self.network_session is None:
+                        break
 
-        if self.title or self.player is None:
+        if self.title or self.player is None or self._awaiting_shared_spawn:
             return
 
         self._network_elapsed += dt
@@ -451,7 +461,8 @@ class Stroll(play.Play):
         self.pending_join = None
         if pending_join is None:
             if self.network_role == "client" and not self.title:
-                self.setNetworkStatus(message)
+                self.returnToTitle()
+                self.select_screen.setExplain(message)
             else:
                 self.showJoinMenu()
                 self.select_screen.setExplain(message)

@@ -47,6 +47,8 @@ class Play(ShowBase):
         self.local_player_id = "local"
         self.remote_players: dict[str, Character] = {}
         self._collision_occupants: dict[ComponentBase, set[str]] = {}
+        self.remote_checkpoint_queues = {}
+        self._awaiting_shared_spawn = False
         self._network_elapsed = 0.0
 
         # システム設定
@@ -120,6 +122,7 @@ class Play(ShowBase):
         self.jump_cooltime = 0.3
         self.dx = 0.0
         self.dy = 0.0
+        self.player_facing = (0.0, -1.0)
         self.ground_pos = LVector3f(0, 0, 0)
         self.player_pos = LVector3f(0, 0, 0)
         self.is_ground = False
@@ -149,6 +152,8 @@ class Play(ShowBase):
         self.jump_cooltime = 0.3
         self.dx = 0.0
         self.dy = 0.0
+        self.player_facing = (0.0, -1.0)
+        self._awaiting_shared_spawn = False
         self.camera_angle = 0.0
         self.camera_pitch = 0.0
         self.paused = False
@@ -550,6 +555,8 @@ class Play(ShowBase):
         """
         self.cTravEvent = CollisionTraverser()
         self.handler = CollisionHandlerEvent()
+        self.remote_checkpoint_traverser = CollisionTraverser()
+        self.remote_checkpoint_queues = {}
 
         self.handler.addInPattern("%fn-into")
         self.handler.addOutPattern("%fn-out")
@@ -612,6 +619,12 @@ class Play(ShowBase):
                 remote.collider.collision_np,
                 self.handler,
             )
+            queue = CollisionHandlerQueue()
+            self.remote_checkpoint_queues[player_id] = queue
+            self.remote_checkpoint_traverser.addCollider(
+                remote.collider.collision_np,
+                queue,
+            )
             self.accept(
                 f"{remote.name}-into",
                 self.onRemoteCollisionStart,
@@ -633,6 +646,10 @@ class Play(ShowBase):
 
         if remote.collider is not None and hasattr(self, "cTravEvent"):
             self.cTravEvent.removeCollider(remote.collider.collision_np)
+            self.remote_checkpoint_traverser.removeCollider(
+                remote.collider.collision_np
+            )
+            self.remote_checkpoint_queues.pop(player_id, None)
             self.ignore(f"{remote.name}-into")
             self.ignore(f"{remote.name}-out")
 
@@ -659,8 +676,17 @@ class Play(ShowBase):
         if other is None:
             return
 
+        self._handleRemoteCollisionStart(player_id, other)
+
+    def _handleRemoteCollisionStart(
+        self,
+        player_id: str,
+        other: ComponentBase,
+    ) -> None:
         self.setCollisionPresence(other, player_id, True)
         if other.name == "Dance_Flower":
+            if not self.terrain.isNextCheckpoint(other):
+                return
             if self.flower is not None and self.flower != other:
                 self.flower.sprite_animator.play(
                     direction="front",
@@ -675,6 +701,39 @@ class Play(ShowBase):
                 loop=True,
             )
             other.ignitionFunc()
+
+    def updateRemoteCheckpointCollisions(self) -> None:
+        if (
+            self.network_role != "host"
+            or self.network_mode != "coop"
+            or not self.remote_checkpoint_queues
+        ):
+            return
+
+        self.remote_checkpoint_traverser.traverse(self.render)
+        for player_id, queue in self.remote_checkpoint_queues.items():
+            queue.sortEntries()
+            touching = set()
+            for index in range(queue.getNumEntries()):
+                entry = queue.getEntry(index)
+                other = self.getGameObject(entry.getIntoNodePath())
+                if (
+                    other is not None
+                    and other.name == "Dance_Flower"
+                    and self.terrain.isNextCheckpoint(other)
+                ):
+                    touching.add(other)
+
+            current = {
+                component
+                for component, occupants in self._collision_occupants.items()
+                if player_id in occupants
+                and getattr(component, "checkpoint_index", None) is not None
+            }
+            for flower in touching - current:
+                self._handleRemoteCollisionStart(player_id, flower)
+            for flower in current - touching:
+                self.setCollisionPresence(flower, player_id, False)
 
     def onRemoteCollisionEnd(self, player_id: str, entry) -> None:
         other = self.getGameObject(entry.getIntoNodePath())
@@ -706,15 +765,47 @@ class Play(ShowBase):
         remote.setPos(*position)
         direction = state.get("direction")
         motion = state.get("motion")
+        facing = state.get("world_facing")
         if (
-            isinstance(direction, str)
-            and isinstance(motion, str)
-            and (direction, motion) != remote.getAnimation()
+            isinstance(facing, list)
+            and len(facing) == 2
+            and all(
+                isinstance(value, (int, float))
+                and not isinstance(value, bool)
+                and math.isfinite(value)
+                for value in facing
+            )
         ):
+            facing_length = math.hypot(facing[0], facing[1])
+            if facing_length > 1e-6:
+                angle = math.radians(self.camera_angle)
+                screen_right = (
+                    facing[0] * math.cos(angle)
+                    - facing[1] * math.sin(angle)
+                )
+                screen_forward = (
+                    facing[0] * math.sin(angle)
+                    + facing[1] * math.cos(angle)
+                )
+                if abs(screen_right) > abs(screen_forward):
+                    direction = "right" if screen_right > 0 else "left"
+                elif abs(screen_forward) > 1e-6:
+                    direction = "back" if screen_forward > 0 else "front"
+
+        if isinstance(direction, str) and isinstance(motion, str):
             animations = motion_data.get(remote.animator.name, {})
+            if direction not in animations or motion not in animations[direction]:
+                transmitted_direction = state.get("direction")
+                if (
+                    isinstance(transmitted_direction, str)
+                    and transmitted_direction in animations
+                    and motion in animations[transmitted_direction]
+                ):
+                    direction = transmitted_direction
             if (
                 direction in animations
                 and motion in animations[direction]
+                and (direction, motion) != remote.getAnimation()
             ):
                 remote.playAnimation(direction, motion)
 
@@ -736,6 +827,17 @@ class Play(ShowBase):
                 )
             ):
                 self.respown_point = LVector3f(*respawn)
+                if self._awaiting_shared_spawn:
+                    self.player.setPos(*respawn)
+                    self.player.actor_node.getPhysicsObject().setVelocity(
+                        Vec3(0, 0, 0)
+                    )
+                    self.player_pos = self.player.getPos()
+                    self.dx = 0.0
+                    self.dy = 0.0
+                    self.jump = False
+                    self.jump_count = 2
+                    self._awaiting_shared_spawn = False
             background = world.get("background")
             if (
                 isinstance(background, int)
@@ -826,9 +928,10 @@ class Play(ShowBase):
             self.network_role == "client"
             and self.network_mode == "coop"
         )
+        is_next_checkpoint = self.terrain.isNextCheckpoint(other)
         if self.flower is not None and self.flower != other:
             self.flower.sprite_animator.play(direction="front", motion="idle", loop=False)
-            if not client_coop:
+            if not client_coop and is_next_checkpoint:
                 self.respown_point = other.getPos()
         if other.sprite_animator.play(direction="front", motion="dance", loop=True):
             self.flower = other
@@ -1201,6 +1304,12 @@ class Play(ShowBase):
         # ワールド座標での移動量をカメラ基準に変換
         screen_right = self.dx * right_x + self.dy * right_y
         screen_forward = self.dx * forward_x + self.dy * forward_y
+        facing_length = math.hypot(self.dx, self.dy)
+        if facing_length > 1e-6:
+            self.player_facing = (
+                self.dx / facing_length,
+                self.dy / facing_length,
+            )
 
         # WASD の入力
         input_x = (
@@ -1527,6 +1636,9 @@ class Play(ShowBase):
         if hasattr(self, "updateNetwork"):
             self.updateNetwork(dt)
 
+        if self._awaiting_shared_spawn:
+            return Task.cont
+
         if not self.title:
             if not self.clear:
                 self.game_time += dt
@@ -1542,6 +1654,7 @@ class Play(ShowBase):
 
             self.cTrav.traverse(self.render)
             self.cTravEvent.traverse(self.render)
+            self.updateRemoteCheckpointCollisions()
 
             self.player.update(dt)
             self.terrain.update(

@@ -129,6 +129,24 @@ class RoomHost:
         clean_state: dict[str, Any] = {
             "position": [float(value) for value in position],
         }
+        facing = snapshot.get("world_facing")
+        if (
+            isinstance(facing, list)
+            and len(facing) == 2
+            and all(
+                isinstance(value, (int, float))
+                and not isinstance(value, bool)
+                and math.isfinite(value)
+                and abs(value) <= 1_000_000
+                for value in facing
+            )
+        ):
+            facing_length = math.hypot(*facing)
+            if facing_length > 1e-6:
+                clean_state["world_facing"] = [
+                    float(value) / facing_length for value in facing
+                ]
+
         direction = snapshot.get("direction")
         motion = snapshot.get("motion")
         if (

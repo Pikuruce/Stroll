@@ -2,6 +2,7 @@ from lib.src.components.character import Character
 from lib.src.components.object import Object
 from lib.src.composables.component_base import ComponentBase
 from lib.src.components.sprite_animator import motion_data
+from panda3d.core import BitMask32
 from typing import Callable
 import math
 
@@ -18,6 +19,9 @@ class Terrain():
         self.object_dict = {}
         self.object_prototypes: dict[str, Object] = {}
         self.network_objects: dict[str, ComponentBase] = {}
+        self._disabled_collision_masks: dict[
+            ComponentBase, tuple[BitMask32, BitMask32]
+        ] = {}
         self.active_section_index = 0
 
         self.auto_section = [
@@ -46,6 +50,7 @@ class Terrain():
             for objects in self.object_dict.values():
                 for obj in objects:
                     obj.node.hide()
+                    self._setObjectCollisionEnabled(obj, False)
         else:
             # 最初のセクションだけ生成
             self.generateNextSection()
@@ -55,6 +60,31 @@ class Terrain():
 
         for obj in self.previous_objects + self.game_objects:
             obj.node.show()
+            self._setObjectCollisionEnabled(obj, True)
+
+    def _setObjectCollisionEnabled(
+        self,
+        obj: ComponentBase,
+        enabled: bool,
+    ) -> None:
+        if obj.collider is None:
+            return
+
+        collision_node = obj.collider.collision_np.node()
+        if enabled:
+            masks = self._disabled_collision_masks.pop(obj, None)
+            if masks is not None:
+                collision_node.setFromCollideMask(masks[0])
+                collision_node.setIntoCollideMask(masks[1])
+            return
+
+        if obj not in self._disabled_collision_masks:
+            self._disabled_collision_masks[obj] = (
+                collision_node.getFromCollideMask(),
+                collision_node.getIntoCollideMask(),
+            )
+        collision_node.setFromCollideMask(BitMask32.allOff())
+        collision_node.setIntoCollideMask(BitMask32.allOff())
 
     def getGameObjects(self) -> list[ComponentBase]:
         """
@@ -236,6 +266,7 @@ class Terrain():
 
         # このセーブポイントが担当するセクション番号
         flower_section = self.section_count
+        flower.checkpoint_index = flower_section
         activated = False
 
         def func(target: ComponentBase, dt: float) -> None:
@@ -251,6 +282,7 @@ class Terrain():
                 self.game.playSave()
                 return
 
+            self.game.respown_point = target.getPos()
             self.flowerSEFunc(flower_section)(target, dt)
             self.advanceSection(flower_section)
 
@@ -275,6 +307,8 @@ class Terrain():
 
         flower = self.generateFlower(is_start=is_start)
         flower.setPos(0, self.save_span * self.save_count, 1)
+        if is_start:
+            self.game.respown_point = flower.getPos()
         obj.append(flower)
 
         self.save_count += 1
@@ -303,9 +337,10 @@ class Terrain():
         """
         生成された地形の表示・非表示を切り替える
         """
-        # ひとつ前のセクションセットを非表示にする
+        # ひとつ前のセクションセットを非表示にして、衝突も無効化する
         for obj in self.previous_objects:
             obj.node.hide()
+            self._setObjectCollisionEnabled(obj, False)
 
         # 現在のセットを、ひとつ前のセットにする
         self.previous_objects = self.game_objects
@@ -328,6 +363,13 @@ class Terrain():
         # 現在のセクションセットと次のセットを表示
         for obj in self.previous_objects + self.game_objects:
             obj.node.show()
+            self._setObjectCollisionEnabled(obj, True)
+
+    def isNextCheckpoint(self, flower: ComponentBase) -> bool:
+        return (
+            getattr(flower, "checkpoint_index", None)
+            == self.active_section_index + 1
+        )
 
     def getNetworkState(self) -> dict:
         objects = []
