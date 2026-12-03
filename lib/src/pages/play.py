@@ -56,8 +56,8 @@ class Play(ShowBase):
         self.terrain_mask = BitMask32.bit(1)
         self.flower_mask = BitMask32.bit(2)
 
-        self.game_text = "WASD: move   SPACE: jump   ARROW or MOUSE: camera   F11: fullscreen   C: switch camera mode"
-        self.title_text = "WASD: select   SPACE: decide"
+        self.game_text = "WASD: 移動   SPACE: ジャンプ   矢印キー・マウス: カメラ   F11: 全画面表示   C: カメラ切り替え"
+        self.title_text = "↑/↓: 項目選択   Enter: 決定"
 
         # フォント読み込み
         self.game_font = FontPool.loadFont(path.font_file())
@@ -239,16 +239,9 @@ class Play(ShowBase):
 
     def setBGMEnabled(self, enabled: bool) -> None:
         self.bgm_enabled = enabled
-        if not enabled:
-            self.game_bgm.stop()
-            self.title_bgm.stop()
-            self.clear_bgm.stop()
-        elif self.title:
-            self.title_bgm.play()
-        elif self.clear:
-            self.clear_bgm.play()
-        else:
-            self.game_bgm.play()
+        volume = self.master_volume * self.bgm_volume if enabled else 0.0
+        for sound in (self.game_bgm, self.title_bgm, self.clear_bgm):
+            sound.setVolume(volume)
 
     def setSEEnabled(self, enabled: bool) -> None:
         self.se_enabled = enabled
@@ -320,6 +313,7 @@ class Play(ShowBase):
         fgcam=Camera('foreground')#1
         fgcam.setLens(lens)#1
         fgnp=NodePath(fgcam)#1
+        self.foreground_root = fgnp
         fgnp.setDepthTest(False)#1
         fgnp.setDepthWrite(False)#1
         
@@ -329,10 +323,14 @@ class Play(ShowBase):
 
 
         self.background = self.loadImage("Stroll_Title_Screen.png", scale=(1.0, 1.0, 1.0))
+        self.title_background_texture = self.background.getTexture()
+        self.title_background_scale = self.background.getScale()
+        self.title_background_position = self.background.getPos()
         self.background.reparentTo(self.bgnp)
 
         self.foreground1 = self.loadImage("Furvival_Foreground1.png", scale=(1.0, 1.0, 1.05))
         self.foreground1.reparentTo(fgnp)
+        self.foreground1.setBin("fixed", 0)
         self.foreground1.setTransparency(True)
 
         self.explain_text = OnscreenText(
@@ -384,9 +382,7 @@ class Play(ShowBase):
         self.keyboard_controller.setKeyEvent(
             "c", "camera_mode", self.switchCameraMode, hold_time=None
         )
-        self.keyboard_controller.setKeyEvent(
-            "f11", "fullscreen", self.switchFullscreen, hold_time=None
-        )
+        self.accept("f11", self.switchFullscreen)
         self.keyboard_controller.setKeyEvent(
             "escape", "exit", self.userExit, hold_time=None
         )
@@ -986,6 +982,11 @@ class Play(ShowBase):
             color["a"],
         ))
 
+    def restoreTitleBackground(self) -> None:
+        self.background.setTexture(self.title_background_texture, 1)
+        self.background.setScale(self.title_background_scale)
+        self.background.setPos(self.title_background_position)
+
     def playerRespown(self) -> None:
         """
         落下やRedに衝突した時に呼ばれる関数
@@ -1023,15 +1024,13 @@ class Play(ShowBase):
         """
         音を流す
         """
-        if self.bgm_enabled:
-            self.clear_bgm.play()
+        self.clear_bgm.play()
 
     def playTitle(self) -> None:
         """
         音を流す
         """
-        if self.bgm_enabled:
-            self.title_bgm.play()
+        self.title_bgm.play()
 
     def stopTitle(self) -> None:
         """
@@ -1043,8 +1042,7 @@ class Play(ShowBase):
         """
         音を流す
         """
-        if self.bgm_enabled:
-            self.game_bgm.play()
+        self.game_bgm.play()
     
     def stopBGM(self) -> None:
         """
@@ -1081,7 +1079,7 @@ class Play(ShowBase):
         hours, remainder = divmod(total_seconds, 3600)
         minutes, seconds = divmod(remainder, 60)
 
-        text = f"Finished!\nYour time: {hours} h {minutes} m {seconds} s!"
+        text = f"ゲームクリア！\nクリアタイム: {hours}時間 {minutes}分 {seconds}秒"
         self.clear_text = OnscreenText(
             text=text,
             parent=self.aspect2d,
@@ -1093,7 +1091,7 @@ class Play(ShowBase):
             mayChange=False,
         )
         self.clear_sub_text = OnscreenText(
-            text=f"please push 'escape'",
+            text="Escapeキーを押してください",
             parent=self.aspect2d,
             pos=(0, 0.2),
             scale=0.08,

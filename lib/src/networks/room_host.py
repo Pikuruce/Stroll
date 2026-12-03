@@ -150,16 +150,16 @@ class RoomHost:
         address = self._connections.get(client_id, ("", 0))
         room_code = message.get("room_code")
         if message.get("type") != "join":
-            self._reject(client_id, "Expected a room join request.")
+            self._reject(client_id, "参加要求を確認できませんでした。")
             return
         if message.get("protocol") != PROTOCOL_VERSION:
-            self._reject(client_id, "The game protocol version does not match.")
+            self._reject(client_id, "ゲームのバージョンが一致しません。")
             return
         if room_code and str(room_code).upper() != self.room_code:
-            self._reject(client_id, "The room code is incorrect.")
+            self._reject(client_id, "合言葉が正しくありません。")
             return
         if not room_code and message.get("method") != "ip":
-            self._reject(client_id, "Enter a room code or join by IP.")
+            self._reject(client_id, "合言葉またはIPアドレスを確認してください。")
             return
 
         player_id = secrets.token_hex(8)

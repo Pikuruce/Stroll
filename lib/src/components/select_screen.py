@@ -22,20 +22,25 @@ class SelectScreen:
         cm = CardMaker("screen")
         cm.setFrame(-1, 1, -1, 1)
 
-        self.screen = self.base.foreground1.attachNewNode(cm.generate())
+        self.screen = self.base.foreground_root.attachNewNode(cm.generate())
         self.screen.setColor(0, 0, 0, 0.5)
         self.screen.setTransparency(True)
         self.screen.setDepthTest(False)
         self.screen.setDepthWrite(False)
-
-        # 描画順を最前面にする
         self.screen.setBin("fixed", 10)
 
+        self.content_root = self.base.foreground_root.attachNewNode(
+            "select-screen-content"
+        )
+        self.content_root.setDepthTest(False)
+        self.content_root.setDepthWrite(False)
+        self.content_root.setBin("fixed", 11)
+
         self.explain_text = OnscreenText(
-            text="explain",
-            parent=self.screen,
-            pos=(0, 0.7),
-            scale=0.22,
+            text="説明",
+            parent=self.content_root,
+            pos=(0, 0.72),
+            scale=0.1,
             fg=(1, 1, 0, 1),
             font=self.game_font,
             align=TextNode.ACenter,
@@ -43,8 +48,8 @@ class SelectScreen:
         )
 
         self.controll_explain1 = OnscreenText(
-            text=f"バージョン:{getattr(self.base, 'version', '')}\n操作方法\nF11: 全画面表示\n\n\nメニュー画面\n十字キー: 項目選択\nEnter: 決定\nEscape: 戻る\n\nゲーム中\nWASD: 移動\nSpace: ジャンプ\n矢印キー・マウス: カメラ\nEscape: ポーズ画面",
-            parent=self.screen,
+            text=f"バージョン: {getattr(self.base, 'version', '')}\n操作方法\nF11: 全画面表示\n\nメニュー画面\n↑/↓: 項目選択\nEnter: 決定\nEscape: 戻る\n\nゲーム中\nWASD: 移動\nSpace: ジャンプ\n矢印キー・マウス: カメラ\nEscape: ポーズ画面",
+            parent=self.content_root,
             pos=(0.7, -0.25),
             scale=0.04,
             fg=(1, 1, 0, 1),
@@ -101,7 +106,7 @@ class SelectScreen:
 
         item = OnscreenText(
             text=text,
-            parent=self.screen,
+            parent=self.content_root,
             pos=(0, -0.2 * len(self.items)),
             scale=0.07,
             fg=(1, 1, 0, 1),
@@ -215,6 +220,7 @@ class SelectScreen:
         """
         self.keyboard_controller.setPermission(False)
         self.screen.hide()
+        self.content_root.hide()
         self.pointer = -1
 
     def openScreen(self) -> None:
@@ -223,6 +229,7 @@ class SelectScreen:
         """
         self.keyboard_controller.setPermission(True)
         self.screen.show()
+        self.content_root.show()
         if self.items and self.pointer < 0:
             self.pointer = 0
         self.updateItems()
@@ -258,14 +265,14 @@ class SelectScreen:
             ),
             DirectButton(
                 parent=self.base.aspect2d,
-                text="Join",
+                text="参加",
                 scale=0.05,
                 pos=(0.25, 0, -0.2),
                 command=self.submitPrompt,
             ),
             DirectButton(
                 parent=self.base.aspect2d,
-                text="Cancel",
+                text="キャンセル",
                 scale=0.05,
                 pos=(-0.25, 0, -0.2),
                 command=self.cancelPrompt,

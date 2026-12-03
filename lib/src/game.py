@@ -1,4 +1,7 @@
+import logging
+
 from direct.gui.OnscreenText import OnscreenText
+from panda3d.core import TextNode
 
 import lib.src.pages.play as play
 from lib.src.components.select_screen import SelectScreen
@@ -16,6 +19,7 @@ class Stroll(play.Play):
         self.host_addresses: list[str] = []
         self.network_warning: str | None = None
         self.current_menu = "title"
+        self.logger = logging.getLogger(__name__)
         self.keyboard_controller.setActionFunction(
             "exit",
             self.handleEscape,
@@ -41,6 +45,8 @@ class Stroll(play.Play):
             self.showTitleMenu()
         elif self.current_menu == "join":
             self.showGameModeMenu()
+        elif self.current_menu == "settings":
+            self.showTitleMenu()
         elif self.current_menu == "connecting":
             self.cancelJoin()
         elif self.current_menu == "title":
@@ -49,60 +55,77 @@ class Stroll(play.Play):
     def showTitleMenu(self) -> None:
         self.current_menu = "title"
         self.select_screen.clearItems()
-        self.select_screen.setExplain("Athletic Stroll")
-        self.select_screen.addItem("Start", self.showGameModeMenu)
+        self.select_screen.setExplain("アスレチック・ストロール")
+        self.select_screen.addItem("スタート", self.showGameModeMenu)
+        self.select_screen.addItem("設定", self.showSettingsMenu)
         self.select_screen.addItem(
-            f"Bulk loading of terrain: {'ON' if self.bulk_load else 'OFF'}",
+            f"地形の一括読み込み: {'オン' if self.bulk_load else 'オフ'}",
             self.toggleBulkLoad,
         )
         self.select_screen.addItem(
-            f"Displaying hitboxes: {'ON' if self.debug else 'OFF'}",
+            f"当たり判定の表示: {'オン' if self.debug else 'オフ'}",
             self.toggleDebug,
         )
+        self.select_screen.addItem("ゲーム終了", self.userExit)
+        self.select_screen.openScreen()
+
+    def showSettingsMenu(self) -> None:
+        self.current_menu = "settings"
+        self.select_screen.clearItems()
+        self.select_screen.setExplain("設定")
+        self.select_screen.addItem(
+            f"音楽: {'オン' if self.bgm_enabled else 'オフ'}",
+            self.toggleBGM,
+        )
+        self.select_screen.addItem(
+            f"効果音: {'オン' if self.se_enabled else 'オフ'}",
+            self.toggleSE,
+        )
+        self.select_screen.addItem("戻る", self.showTitleMenu)
         self.select_screen.openScreen()
 
     def showGameModeMenu(self) -> None:
         self.current_menu = "mode"
         self.select_screen.clearItems()
-        self.select_screen.setExplain("Choose a game mode")
-        self.select_screen.addItem("Offline", self.startOffline)
+        self.select_screen.setExplain("ゲームモードを選んでください")
+        self.select_screen.addItem("オフライン", self.startOffline)
         self.select_screen.addItem(
-            "Online (Co-op) - Host",
+            "オンライン（協力・ホスト）",
             lambda: self.startOnlineHost("coop"),
         )
         self.select_screen.addItem(
-            "Online (Competitive) - Host",
+            "オンライン（対戦・ホスト）",
             lambda: self.startOnlineHost("competitive"),
         )
-        self.select_screen.addItem("Join", self.showJoinMenu)
-        self.select_screen.addItem("Back", self.showTitleMenu)
+        self.select_screen.addItem("参加する", self.showJoinMenu)
+        self.select_screen.addItem("戻る", self.showTitleMenu)
         self.select_screen.openScreen()
 
     def showJoinMenu(self) -> None:
         self.current_menu = "join"
         self.select_screen.clearItems()
-        self.select_screen.setExplain("Join a local network game")
+        self.select_screen.setExplain("参加方法を選んでください")
         self.select_screen.addItem(
-            "Join by room code",
+            "合言葉で参加",
             self.promptRoomCode,
         )
         self.select_screen.addItem(
-            "Join by IP address",
+            "IPアドレスで参加",
             self.promptHostAddress,
         )
-        self.select_screen.addItem("Back", self.showGameModeMenu)
+        self.select_screen.addItem("戻る", self.showGameModeMenu)
         self.select_screen.openScreen()
 
     def promptRoomCode(self) -> None:
         self.select_screen.openPrompt(
-            "Enter the 6-character room code",
+            "6文字の合言葉を入力してください",
             self.connectByRoomCode,
             self.showJoinMenu,
         )
 
     def promptHostAddress(self) -> None:
         self.select_screen.openPrompt(
-            "Enter host IPv4 address (optional :port)",
+            "ホストのIPv4アドレスを入力してください（ポート番号は省略可）",
             self.connectByHostAddress,
             self.showJoinMenu,
         )
@@ -115,12 +138,12 @@ class Stroll(play.Play):
             or not room_code.isalnum()
         ):
             self.showJoinMenu()
-            self.select_screen.setExplain("Enter a valid 6-character room code")
+            self.select_screen.setExplain("6文字の合言葉を入力してください")
             return
 
         self.network_session = RoomClient()
         self.network_session.connectByCode(room_code)
-        self.showConnectingMenu("Searching the local network...")
+        self.showConnectingMenu("LAN内のルームを検索しています...")
 
     def connectByHostAddress(self, address: str) -> None:
         address = address.strip()
@@ -130,25 +153,25 @@ class Stroll(play.Play):
             host, port_text = address.rsplit(":", 1)
             if not port_text.isdigit() or not 1 <= int(port_text) <= 65535:
                 self.showJoinMenu()
-                self.select_screen.setExplain("Enter a valid TCP port")
+                self.select_screen.setExplain("有効なポート番号を入力してください")
                 return
             port = int(port_text)
 
         host = parseIPv4(host)
         if host is None:
             self.showJoinMenu()
-            self.select_screen.setExplain("Enter a valid IPv4 address")
+            self.select_screen.setExplain("有効なIPv4アドレスを入力してください")
             return
 
         self.network_session = RoomClient()
         self.network_session.connectByIP(host, port)
-        self.showConnectingMenu(f"Connecting to {host}:{port}...")
+        self.showConnectingMenu(f"{host}:{port} に接続しています...")
 
     def showConnectingMenu(self, message: str) -> None:
         self.current_menu = "connecting"
         self.select_screen.clearItems()
         self.select_screen.setExplain(message)
-        self.select_screen.addItem("Cancel", self.cancelJoin)
+        self.select_screen.addItem("キャンセル", self.cancelJoin)
         self.select_screen.openScreen()
 
     def cancelJoin(self) -> None:
@@ -187,12 +210,12 @@ class Stroll(play.Play):
             address_text = (
                 ", ".join(self.host_addresses)
                 if self.host_addresses
-                else "Unavailable"
+                else "取得できません"
             )
             self.setNetworkStatus(
-                f"Room code: {self.network_session.room_code}    "
-                f"TCP port: {self.network_session.port}\n"
-                f"Host IP: {address_text}"
+                f"参加用の合言葉: {self.network_session.room_code}\n"
+                f"接続ポート: {self.network_session.port}\n"
+                f"ホストのIPアドレス: {address_text}"
             )
 
     def showPauseMenu(self) -> None:
@@ -201,17 +224,17 @@ class Stroll(play.Play):
         self.select_screen.keyboard_controller.ignoreNextPress("close")
         self.current_menu = "pause"
         self.select_screen.clearItems()
-        self.select_screen.setExplain("Game menu (the world keeps running)")
-        self.select_screen.addItem("Resume", self.resumeGame)
+        self.select_screen.setExplain("ポーズ中もゲームは進行します")
+        self.select_screen.addItem("ゲームに戻る", self.resumeGame)
         self.select_screen.addItem(
-            f"BGM: {'ON' if self.bgm_enabled else 'OFF'}",
+            f"音楽: {'オン' if self.bgm_enabled else 'オフ'}",
             self.toggleBGM,
         )
         self.select_screen.addItem(
-            f"SE: {'ON' if self.se_enabled else 'OFF'}",
+            f"効果音: {'オン' if self.se_enabled else 'オフ'}",
             self.toggleSE,
         )
-        self.select_screen.addItem("Return to title", self.returnToTitle)
+        self.select_screen.addItem("タイトルに戻る", self.returnToTitle)
         self.select_screen.openScreen()
 
     def resumeGame(self) -> None:
@@ -222,14 +245,16 @@ class Stroll(play.Play):
 
     def toggleBGM(self) -> None:
         self.setBGMEnabled(not self.bgm_enabled)
+        index = 1 if self.current_menu == "pause" else 0
         self.select_screen.setText(
-            1, f"BGM: {'ON' if self.bgm_enabled else 'OFF'}"
+            index, f"音楽: {'オン' if self.bgm_enabled else 'オフ'}"
         )
 
     def toggleSE(self) -> None:
         self.setSEEnabled(not self.se_enabled)
+        index = 2 if self.current_menu == "pause" else 1
         self.select_screen.setText(
-            2, f"SE: {'ON' if self.se_enabled else 'OFF'}"
+            index, f"効果音: {'オン' if self.se_enabled else 'オフ'}"
         )
 
     def returnToTitle(self) -> None:
@@ -248,7 +273,7 @@ class Stroll(play.Play):
         self.local_player_id = "local"
         self.paused = False
         self.title = True
-        self.setBackground(0)
+        self.restoreTitleBackground()
         self.explain_text.setText(self.title_text)
         self.playTitle()
         self.showTitleMenu()
@@ -256,25 +281,27 @@ class Stroll(play.Play):
     def toggleBulkLoad(self) -> None:
         enabled = self.changeBulkLoad()
         self.select_screen.setText(
-            1, f"Bulk loading of terrain: {'ON' if enabled else 'OFF'}"
+            2, f"地形の一括読み込み: {'オン' if enabled else 'オフ'}"
         )
 
     def toggleDebug(self) -> None:
         enabled = self.changeDebug()
         self.select_screen.setText(
-            2, f"Displaying hitboxes: {'ON' if enabled else 'OFF'}"
+            3, f"当たり判定の表示: {'オン' if enabled else 'オフ'}"
         )
 
     def setNetworkStatus(self, text: str) -> None:
         if self.network_status_text is None:
             self.network_status_text = OnscreenText(
                 text=text,
-                parent=self.aspect2d,
-                pos=(0, -0.94),
+                parent=self.a2dBottomRight,
+                pos=(-0.06, 0.36),
                 scale=0.035,
                 fg=(1, 1, 0, 1),
                 font=self.game_font,
-                align=1,
+                align=TextNode.ARight,
+                bg=(0, 0, 0, 0.65),
+                wordwrap=48,
                 mayChange=True,
             )
         else:
@@ -327,16 +354,17 @@ class Stroll(play.Play):
                         payload["state"],
                     )
                 elif event in ("error", "discovery_error"):
-                    self.network_warning = str(payload)
+                    self.network_warning = self._networkErrorText(payload)
                     self._refreshHostStatus()
             else:
                 if event == "status":
                     self.select_screen.setExplain(str(payload))
                 elif event == "error":
+                    message = self._networkErrorText(payload)
                     self.network_session.close()
                     self.network_session = None
                     self.showJoinMenu()
-                    self.select_screen.setExplain(str(payload))
+                    self.select_screen.setExplain(message)
                 elif event == "welcome":
                     self.network_role = "client"
                     self.network_mode = payload["mode"]
@@ -345,8 +373,13 @@ class Stroll(play.Play):
                     for player_id in payload.get("players", []):
                         if player_id != self.local_player_id:
                             self.addRemotePlayer(player_id)
+                    mode_label = (
+                        "協力"
+                        if self.network_mode == "coop"
+                        else "対戦"
+                    )
                     self.setNetworkStatus(
-                        f"Connected to host ({self.network_mode})"
+                        f"ホストに接続しました（{mode_label}）"
                     )
                 elif event == "peer_joined":
                     self.addRemotePlayer(payload["player_id"])
@@ -358,7 +391,7 @@ class Stroll(play.Play):
                         payload["state"],
                     )
                 elif event == "disconnected":
-                    self.setNetworkStatus("Disconnected from host")
+                    self.setNetworkStatus("ホストとの接続が切れました")
 
         if self.title or self.player is None:
             return
@@ -389,11 +422,32 @@ class Stroll(play.Play):
         ):
             return
         status = (
-            f"Room code: {self.network_session.room_code}    "
-            f"TCP port: {self.network_session.port}\n"
-            f"Host IP: {', '.join(self.host_addresses) or 'Unavailable'}\n"
-            f"Connected players: {self.network_session.player_count}"
+            f"参加用の合言葉: {self.network_session.room_code}\n"
+            f"接続ポート: {self.network_session.port}\n"
+            f"ホストのIPアドレス: {', '.join(self.host_addresses) or '取得できません'}\n"
+            f"参加人数: {self.network_session.player_count}"
         )
         if self.network_warning:
-            status += f"\nNetwork warning: {self.network_warning}"
+            status += f"\n通信警告: {self.network_warning}"
         self.setNetworkStatus(status)
+
+    def _networkErrorText(self, detail: object) -> str:
+        message = str(detail)
+        translations = {
+            "Room not found on the local network.": "LAN内にルームが見つかりませんでした。",
+            "Could not send join request.": "参加要求を送信できませんでした。",
+            "Host sent an incompatible welcome message.": "ホストとの通信方式が一致しません。",
+            "Expected a room join request.": "参加要求を確認できませんでした。",
+            "The game protocol version does not match.": "ゲームのバージョンが一致しません。",
+            "The room code is incorrect.": "合言葉が正しくありません。",
+            "Enter a room code or join by IP.": "合言葉またはIPアドレスを確認してください。",
+        }
+        translated = translations.get(message)
+        if translated is not None:
+            return translated
+
+        if any("\u3040" <= character <= "\u30ff" for character in message):
+            return message
+
+        self.logger.warning("Network operation failed: %s", message)
+        return "ネットワーク通信に失敗しました。接続先やネットワーク設定を確認してください。"

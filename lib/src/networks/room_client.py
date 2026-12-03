@@ -37,14 +37,14 @@ class RoomClient:
             raise RuntimeError("A room connection is already in progress.")
         self.room_code = room_code.upper()
         self._running = True
-        self.events.put(("status", "Searching the local network..."))
+        self.events.put(("status", "LAN内のルームを検索しています..."))
         threading.Thread(target=self._discoverAndConnect, daemon=True).start()
 
     def connectByIP(self, host: str, port: int | None = None) -> None:
         if self._running:
             raise RuntimeError("A room connection is already in progress.")
         self._running = True
-        self.events.put(("status", f"Connecting to {host}..."))
+        self.events.put(("status", f"{host} に接続しています..."))
         self._connect(host, port or self.tcp_port)
 
     def _discoverAndConnect(self) -> None:
@@ -63,7 +63,7 @@ class RoomClient:
         if not self._running:
             return
         if room is None:
-            self.events.put(("error", "Room not found on the local network."))
+            self.events.put(("error", "LAN内にルームが見つかりませんでした。"))
             self._running = False
             return
 
@@ -94,7 +94,7 @@ class RoomClient:
                         "method": "code" if self.room_code else "ip",
                     }
                     if not client.send(encodeMessage(join_message)):
-                        self.events.put(("error", "Could not send join request."))
+                        self.events.put(("error", "参加要求を送信できませんでした。"))
                 elif event == "message":
                     self._handleMessage(payload)
                 elif event == "error":
@@ -127,13 +127,15 @@ class RoomClient:
                 or not isinstance(message.get("player_id"), str)
                 or not isinstance(message.get("players"), list)
             ):
-                self.events.put(("error", "Host sent an incompatible welcome message."))
+                self.events.put(("error", "ホストとの通信方式が一致しません。"))
                 self.close()
                 return
             self._joined = True
             self.events.put(("welcome", message))
         elif message_type == "error":
-            self.events.put(("error", message.get("message", "Room rejected join.")))
+            self.events.put(
+                ("error", message.get("message", "参加を拒否されました。"))
+            )
             self.close()
         elif message_type in ("snapshot", "peer_joined", "peer_left"):
             self.events.put((message_type, message))
