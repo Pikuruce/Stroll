@@ -43,6 +43,7 @@ class RoomHost:
         self._players: dict[str, str] = {}
         self._player_connections: dict[str, str] = {}
         self._discovery_error_sent = False
+        self._discovery_started = False
 
     @property
     def port(self) -> int:
@@ -52,10 +53,12 @@ class RoomHost:
     def player_count(self) -> int:
         return len(self._players)
 
+    @property
+    def pending_count(self) -> int:
+        return max(0, len(self._connections) - len(self._players))
+
     def start(self) -> None:
         self.tcp_host.start()
-        self.discovery.tcp_port = self.tcp_host.port
-        self.discovery.start()
 
     def poll(self) -> list[tuple[str, Any]]:
         while True:
@@ -69,6 +72,9 @@ class RoomHost:
                 self._connections[client_id] = address
             elif event == "listening":
                 self.discovery.tcp_port = payload
+                if not self._discovery_started:
+                    self.discovery.start()
+                    self._discovery_started = True
                 self.events.put(("listening", payload))
             elif event == "message":
                 client_id, raw_message = payload

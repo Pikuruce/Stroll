@@ -67,6 +67,9 @@ class RoomClient:
             self._running = False
             return
 
+        self.events.put(
+            ("status", f"{room['host']}:{room['port']} に接続しています...")
+        )
         self._connect(room["host"], room["port"])
 
     def _connect(self, host: str, port: int) -> None:
@@ -87,6 +90,7 @@ class RoomClient:
                     break
 
                 if event == "connected":
+                    self.events.put(("status", "ホストに参加要求を送信しています..."))
                     join_message = {
                         "type": "join",
                         "protocol": PROTOCOL_VERSION,

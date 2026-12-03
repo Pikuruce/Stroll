@@ -469,6 +469,7 @@ class Stroll(play.Play):
             f"参加用の合言葉: {self.network_session.room_code}\n"
             f"接続ポート: {self.network_session.port}\n"
             f"ホストのIPアドレス: {', '.join(self.host_addresses) or '取得できません'}\n"
+            f"参加手続き中: {self.network_session.pending_count}\n"
             f"参加人数: {self.network_session.player_count}"
         )
         if self.network_warning:
