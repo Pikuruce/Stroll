@@ -174,7 +174,10 @@ class Play(ShowBase):
         # 当たり判監視定設定
         self.setupCollision()
         # マップ生成
-        self.terrain = terrain.Terrain(self)
+        self.terrain = terrain.Terrain(
+            self,
+            lobby=getattr(self, "_competitive_lobby", False),
+        )
         self.playBGM()
 
     def changeBulkLoad(self) -> bool:

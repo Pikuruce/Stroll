@@ -42,6 +42,7 @@ class RoomHost:
         self._connections: dict[str, tuple[str, int]] = {}
         self._players: dict[str, str] = {}
         self._player_connections: dict[str, str] = {}
+        self._accepting_players = True
         self._discovery_error_sent = False
         self._discovery_started = False
 
@@ -59,6 +60,9 @@ class RoomHost:
 
     def start(self) -> None:
         self.tcp_host.start()
+
+    def stopAcceptingPlayers(self) -> None:
+        self._accepting_players = False
 
     def poll(self) -> list[tuple[str, Any]]:
         while True:
@@ -173,6 +177,10 @@ class RoomHost:
     def _join(self, client_id: str, message: dict[str, Any]) -> None:
         address = self._connections.get(client_id, ("", 0))
         room_code = message.get("room_code")
+        if not self._accepting_players:
+            self._reject(client_id, "対戦の募集は終了しました。")
+            return
+
         if message.get("type") != "join":
             self._reject(client_id, "参加要求を確認できませんでした。")
             return

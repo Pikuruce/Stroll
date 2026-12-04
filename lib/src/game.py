@@ -20,10 +20,18 @@ class Stroll(play.Play):
         self.host_addresses: list[str] = []
         self.network_warning: str | None = None
         self.current_menu = "title"
+        self._competitive_lobby = False
+        self._lobby_player_slots: dict[str, int] = {}
         self.logger = logging.getLogger(__name__)
         self.keyboard_controller.setActionFunction(
             "exit",
             self.handleEscape,
+        )
+        self.keyboard_controller.setKeyEvent(
+            "enter",
+            "start_match",
+            self.startCompetitiveMatch,
+            hold_time=None,
         )
         self.keyboard_controller.setPermission(False)
 
@@ -207,6 +215,8 @@ class Stroll(play.Play):
         self.pending_join = None
         self.network_role = None
         self.network_mode = None
+        self._competitive_lobby = False
+        self._lobby_player_slots.clear()
         self.local_player_id = "local"
         self._startGame()
 
@@ -217,7 +227,32 @@ class Stroll(play.Play):
         self.network_session.start()
         self.network_role = "host"
         self.network_mode = mode
+        self._competitive_lobby = mode == "competitive"
+        self._lobby_player_slots = {"host": 0} if self._competitive_lobby else {}
         self.local_player_id = "host"
+        self._startGame()
+
+    def startCompetitiveMatch(self) -> None:
+        if (
+            not self._competitive_lobby
+            or self.network_role != "host"
+            or self.network_session is None
+            or self.network_session.player_count < 1
+        ):
+            return
+
+        self._enterCompetitiveMatch()
+
+    def _enterCompetitiveMatch(self) -> None:
+        if not self._competitive_lobby:
+            return
+
+        if self.network_role == "host":
+            self.network_session.stopAcceptingPlayers()
+        self._competitive_lobby = False
+        self._lobby_player_slots.clear()
+        self.cleanupGame()
+        self._network_elapsed = 0.0
         self._startGame()
 
     def _startGame(self) -> None:
@@ -229,6 +264,8 @@ class Stroll(play.Play):
         self.keyboard_controller.setPermission(True)
         self._network_elapsed = 0.0
         self.startGame()
+        if self._competitive_lobby:
+            self._positionLobbyParticipant(self.local_player_id)
         self._awaiting_shared_spawn = (
             self.network_role == "client" and self.network_mode == "coop"
         )
@@ -244,6 +281,26 @@ class Stroll(play.Play):
                 f"接続ポート: {self.network_session.port}\n"
                 f"ホストのIPアドレス: {address_text}"
             )
+            self._refreshHostStatus()
+
+    def _positionLobbyParticipant(self, player_id: str) -> None:
+        if not self._competitive_lobby:
+            return
+
+        slot = self._lobby_player_slots.get(player_id)
+        if slot is None:
+            slot = len(self._lobby_player_slots)
+            self._lobby_player_slots[player_id] = slot
+
+        position = ((slot % 3) * 2, (slot // 3) * 2, 2)
+        if player_id == self.local_player_id:
+            self.player.setPos(*position)
+            self.player_pos = self.player.getPos()
+            return
+
+        remote = self.remote_players.get(player_id)
+        if remote is not None:
+            remote.setPos(*position)
 
     def showPauseMenu(self) -> None:
         self.paused = True
@@ -296,6 +353,8 @@ class Stroll(play.Play):
 
         self.network_role = None
         self.network_mode = None
+        self._competitive_lobby = False
+        self._lobby_player_slots.clear()
         self._awaiting_shared_spawn = False
         self.host_addresses = []
         self.network_warning = None
@@ -374,11 +433,20 @@ class Stroll(play.Play):
                 if event == "listening":
                     self._refreshHostStatus()
                 elif event == "peer_joined":
-                    self.addRemotePlayer(payload["player_id"])
+                    player_id = payload["player_id"]
+                    self.addRemotePlayer(player_id)
+                    self._positionLobbyParticipant(player_id)
                     self._refreshHostStatus()
                 elif event == "peer_left":
                     self.removeRemotePlayer(payload)
                     self._refreshHostStatus()
+                    if (
+                        self.network_mode == "competitive"
+                        and not self._competitive_lobby
+                        and self.network_session.player_count == 0
+                    ):
+                        self.returnToTitle()
+                        break
                 elif event == "snapshot":
                     self.applyRemoteSnapshot(
                         payload["player_id"],
@@ -399,11 +467,28 @@ class Stroll(play.Play):
                     self.pending_join = None
                     self.network_role = "client"
                     self.network_mode = payload["mode"]
+                    self._competitive_lobby = (
+                        self.network_mode == "competitive"
+                    )
                     self.local_player_id = payload["player_id"]
+                    self._lobby_player_slots = {}
+                    if self._competitive_lobby:
+                        for player_id in payload.get("players", []):
+                            if (
+                                isinstance(player_id, str)
+                                and player_id != self.local_player_id
+                            ):
+                                self._lobby_player_slots[player_id] = len(
+                                    self._lobby_player_slots
+                                )
+                        self._lobby_player_slots[self.local_player_id] = len(
+                            self._lobby_player_slots
+                        )
                     self._startGame()
                     for player_id in payload.get("players", []):
                         if player_id != self.local_player_id:
                             self.addRemotePlayer(player_id)
+                            self._positionLobbyParticipant(player_id)
                     mode_label = (
                         "協力"
                         if self.network_mode == "coop"
@@ -414,12 +499,36 @@ class Stroll(play.Play):
                     )
                 elif event == "peer_joined":
                     self.addRemotePlayer(payload["player_id"])
+                    self._positionLobbyParticipant(payload["player_id"])
                 elif event == "peer_left":
                     self.removeRemotePlayer(payload["player_id"])
                 elif event == "snapshot":
+                    state = payload["state"]
+                    if (
+                        self.network_mode == "competitive"
+                        and self._competitive_lobby
+                        and payload["player_id"] == "host"
+                        and state.get("phase") == "playing"
+                    ):
+                        self._enterCompetitiveMatch()
+                    elif (
+                        self.network_mode == "competitive"
+                        and self._competitive_lobby
+                        and payload["player_id"] == "host"
+                        and state.get("phase") == "lobby"
+                    ):
+                        player_count = state.get("player_count")
+                        if isinstance(player_count, int) and not isinstance(
+                            player_count, bool
+                        ):
+                            self.setNetworkStatus(
+                                "対戦ロビー\n"
+                                f"参加人数: {player_count}\n"
+                                "ホストの開始を待っています"
+                            )
                     self.applyRemoteSnapshot(
                         payload["player_id"],
-                        payload["state"],
+                        state,
                     )
                 elif event == "disconnected":
                     if self.pending_join is not None:
@@ -441,6 +550,11 @@ class Stroll(play.Play):
         if self.network_role == "host":
             if self.network_mode == "coop":
                 state["world"] = self._hostWorldState()
+            elif self.network_mode == "competitive":
+                state["phase"] = (
+                    "lobby" if self._competitive_lobby else "playing"
+                )
+                state["player_count"] = session.player_count + 1
             session.broadcast(
                 {
                     "type": "snapshot",
@@ -481,8 +595,10 @@ class Stroll(play.Play):
             f"接続ポート: {self.network_session.port}\n"
             f"ホストのIPアドレス: {', '.join(self.host_addresses) or '取得できません'}\n"
             f"参加手続き中: {self.network_session.pending_count}\n"
-            f"参加人数: {self.network_session.player_count}"
+            f"参加人数: {self.network_session.player_count + 1}"
         )
+        if self._competitive_lobby:
+            status += "\n2人以上でEnterを押すと対戦を開始します"
         if self.network_warning:
             status += f"\n通信警告: {self.network_warning}"
         self.setNetworkStatus(status)

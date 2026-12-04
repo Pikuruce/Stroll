@@ -8,7 +8,7 @@ import math
 
 class Terrain():
 
-    def __init__(self, game):
+    def __init__(self, game, lobby: bool = False):
         self.game = game
         self.bulk_load = game.bulk_load
         self.debug = game.debug
@@ -34,9 +34,19 @@ class Terrain():
             self.sec25, self.sec26, self.secLast
         ]
 
+        self.lobby = [self.secLobby]
+
         self.save_count = 0
         # 生成済みのセクション数
         self.section_count = 0
+
+        if lobby:
+            for section in self.lobby:
+                self.game_objects.extend(section())
+            for obj in self.game_objects:
+                obj.node.show()
+                self._setObjectCollisionEnabled(obj, True)
+            return
 
         # 初期セーブポイント
         self.previous_objects = self.generateSaveZone(is_start=True)
@@ -989,6 +999,32 @@ class Terrain():
         obj.extend(self.plane(name="Stone", offset=(-2, 4, 0), point1=(0, 0, 0), point2=(4, 8, 0)))
         obj.extend(self.plane(name="Dart", offset=(-2, 14, 0), point1=(0, 0, 0), point2=(4, 8, 0)))
         obj.extend(self.plane(name="Grass", offset=(-2, 24, 0), point1=(0, 0, 0), point2=(4, 12, 0)))
+        return obj
+
+    # ロビー
+    def secLobby(self) -> list[ComponentBase]:
+        obj = []
+        #床
+        obj.extend(self.plane(offset=(0, -4, 0), name="Grass", point1=(0, 0, 0), point2=(18, 20, 0)))
+        obj.extend(self.plane(offset=(20, -4, 0), name="Grass", point1=(0, 0, 0), point2=(8, 10, 0)))
+
+        #壁
+        obj.extend(self.plane(offset=(28, -4, 2), name="Dart", point1=(0, 0, 0), point2=(2, 10, 18)))
+        obj.extend(self.plane(offset=(22, -4, 6), name="Dart", point1=(0, 0, 0), point2=(2, 10, 20)))
+        #上の床
+        obj.extend(self.plane(offset=(28, -4, 22), name="Grass", point1=(0, 0, 0), point2=(10, 26, 0)))
+        #壁
+        obj.extend(self.plane(offset=(28, 26, 0), name="Dart", point1=(0, 0, 0), point2=(10, 2, 24)))
+        #床
+        obj.extend(self.plane(offset=(28, 22, 0), name="Grass", point1=(0, 0, 0), point2=(10, 4, 0)))
+        #点在床
+        obj.extend(self.plane(offset=(38, 10, 0), name="Grass", point1=(2, 12, 0), point2=(4, 14, 0)))
+        obj.extend(self.plane(offset=(38, 10, 0), name="Grass", point1=(4, 6, 0), point2=(6, 8, 0)))
+        obj.extend(self.plane(offset=(38, 10, 0), name="Grass", point1=(0, 2, 0), point2=(2, 4, 0)))
+        obj.extend(self.plane(offset=(38, 10, 0), name="Grass", point1=(6, -4, 0), point2=(8, -2, 0)))
+        obj.extend(self.plane(offset=(38, 10, 0), name="Grass", point1=(10, -10, 0), point2=(12, -8, 0)))
+        #床
+        obj.extend(self.plane(offset=(38, -10, 0), name="Grass", point1=(0, 0, 0), point2=(10, 10, 0)))
         return obj
 
     def update(self, dt: float, run_logic: bool = True):
