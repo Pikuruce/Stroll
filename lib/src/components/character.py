@@ -189,11 +189,11 @@ class Character(ComponentBase):
         """
         self.camera = cam
 
-    def update(self, dt: float) -> None:
+    def update(self, dt: float, run_logic: bool = True) -> None:
         """
         更新処理
         """
-        super().update(dt)
+        super().update(dt, run_logic=run_logic)
         if self.animator is not None:
             self.animator.update(dt)
 

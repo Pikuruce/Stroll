@@ -162,12 +162,12 @@ class ComponentBase:
         if self.self_func is not None:
             self.self_func(self, dt)
 
-    def update(self, dt: float) -> None:
+    def update(self, dt: float, run_logic: bool = True) -> None:
         """
         オブジェクトを更新する
         """
 
-        if self.continuous:
+        if run_logic and self.continuous:
             self.ignitionFunc(dt)
 
     def remove(self) -> None:

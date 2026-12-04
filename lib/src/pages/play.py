@@ -5,6 +5,7 @@ import lib.utils.app_config as ac
 import lib.src.components.terrain as terrain
 from lib.src.components.character import Character
 from lib.src.components.keyboard_controller import KeyboardController
+from lib.src.components.sprite_animator import motion_data
 from lib.src.composables.component_base import ComponentBase
 from direct.task import Task
 import math
@@ -39,6 +40,16 @@ class Play(ShowBase):
         ShowBase.__init__(self)
         self.exitFunc=self.exit
         self.title = True
+        self.paused = False
+        self.network_session = None
+        self.network_role: str | None = None
+        self.network_mode: str | None = None
+        self.local_player_id = "local"
+        self.remote_players: dict[str, Character] = {}
+        self._collision_occupants: dict[ComponentBase, set[str]] = {}
+        self.remote_checkpoint_queues = {}
+        self._awaiting_shared_spawn = False
+        self._network_elapsed = 0.0
 
         # システム設定
         system_config = ac.getSystemConfig()
@@ -47,8 +58,8 @@ class Play(ShowBase):
         self.terrain_mask = BitMask32.bit(1)
         self.flower_mask = BitMask32.bit(2)
 
-        self.game_text = "WASD: move   SPACE: jump   ARROW or MOUSE: camera   F11: fullscreen   C: switch camera mode"
-        self.title_text = "WASD: select   SPACE: decide"
+        self.game_text = "WASD: 移動   SPACE: ジャンプ   矢印キー・マウス: カメラ   F11: 全画面表示   C: カメラ切り替え"
+        self.title_text = "↑/↓: 項目選択   Enter: 決定"
 
         # フォント読み込み
         self.game_font = FontPool.loadFont(path.font_file())
@@ -79,6 +90,7 @@ class Play(ShowBase):
         self.centerMouse()
         self.disableMouse()
         self.setupCamera()
+        self.title_camera_transform = self.cam.getTransform(self.render)
 
         # 重力設定
         gravity_config = ac.getGravityConfig()
@@ -110,6 +122,7 @@ class Play(ShowBase):
         self.jump_cooltime = 0.3
         self.dx = 0.0
         self.dy = 0.0
+        self.player_facing = (0.0, -1.0)
         self.ground_pos = LVector3f(0, 0, 0)
         self.player_pos = LVector3f(0, 0, 0)
         self.is_ground = False
@@ -134,6 +147,24 @@ class Play(ShowBase):
         """
         self.clear = False
         self.game_time = 0.0
+        self.jump = False
+        self.jump_count = 2
+        self.jump_cooltime = 0.3
+        self.dx = 0.0
+        self.dy = 0.0
+        self.player_facing = (0.0, -1.0)
+        self._awaiting_shared_spawn = False
+        self.camera_angle = 0.0
+        self.camera_pitch = 0.0
+        self.paused = False
+        self._collision_occupants.clear()
+        self.player_pos = LVector3f(0, 0, 0)
+        self.ground_pos = LVector3f(0, 0, 0)
+        self.respown_point = LVector3f(0, 0, 0)
+        self.is_ground = False
+        self.is_wall = False
+        self.wall_normal = None
+        self.flower = None
 
         self.explain_text.setText(self.game_text)
         # 背景変更
@@ -143,8 +174,11 @@ class Play(ShowBase):
         # 当たり判監視定設定
         self.setupCollision()
         # マップ生成
-        self.terrain = terrain.Terrain(self)
-        self.game_bgm.play()
+        self.terrain = terrain.Terrain(
+            self,
+            lobby=getattr(self, "_competitive_lobby", False),
+        )
+        self.playBGM()
 
     def changeBulkLoad(self) -> bool:
         """
@@ -202,12 +236,23 @@ class Play(ShowBase):
         self.clear_bgm.setVolume(self.master_volume * self.bgm_volume)
 
         # SE設定
+        self.bgm_enabled = True
+        self.se_enabled = True
         self.se_back.setLoop(False)
         self.se_back.setVolume(self.master_volume * self.se_volume)
         self.se_jump.setLoop(False)
         self.se_jump.setVolume(self.master_volume * self.se_volume)
         self.se_save.setLoop(False)
         self.se_save.setVolume(self.master_volume * self.se_volume)
+
+    def setBGMEnabled(self, enabled: bool) -> None:
+        self.bgm_enabled = enabled
+        volume = self.master_volume * self.bgm_volume if enabled else 0.0
+        for sound in (self.game_bgm, self.title_bgm, self.clear_bgm):
+            sound.setVolume(volume)
+
+    def setSEEnabled(self, enabled: bool) -> None:
+        self.se_enabled = enabled
 
     def setupCamera(self) -> None:
         """
@@ -276,6 +321,7 @@ class Play(ShowBase):
         fgcam=Camera('foreground')#1
         fgcam.setLens(lens)#1
         fgnp=NodePath(fgcam)#1
+        self.foreground_root = fgnp
         fgnp.setDepthTest(False)#1
         fgnp.setDepthWrite(False)#1
         
@@ -285,10 +331,14 @@ class Play(ShowBase):
 
 
         self.background = self.loadImage("Stroll_Title_Screen.png", scale=(1.0, 1.0, 1.0))
+        self.title_background_texture = self.background.getTexture()
+        self.title_background_scale = self.background.getScale()
+        self.title_background_position = self.background.getPos()
         self.background.reparentTo(self.bgnp)
 
         self.foreground1 = self.loadImage("Furvival_Foreground1.png", scale=(1.0, 1.0, 1.05))
         self.foreground1.reparentTo(fgnp)
+        self.foreground1.setBin("fixed", 0)
         self.foreground1.setTransparency(True)
 
         self.explain_text = OnscreenText(
@@ -340,9 +390,7 @@ class Play(ShowBase):
         self.keyboard_controller.setKeyEvent(
             "c", "camera_mode", self.switchCameraMode, hold_time=None
         )
-        self.keyboard_controller.setKeyEvent(
-            "f11", "fullscreen", self.switchFullscreen, hold_time=None
-        )
+        self.accept("f11", self.switchFullscreen)
         self.keyboard_controller.setKeyEvent(
             "escape", "exit", self.userExit, hold_time=None
         )
@@ -510,6 +558,8 @@ class Play(ShowBase):
         """
         self.cTravEvent = CollisionTraverser()
         self.handler = CollisionHandlerEvent()
+        self.remote_checkpoint_traverser = CollisionTraverser()
+        self.remote_checkpoint_queues = {}
 
         self.handler.addInPattern("%fn-into")
         self.handler.addOutPattern("%fn-out")
@@ -547,7 +597,265 @@ class Play(ShowBase):
             self.onCollisionEndDanceFlower,
         )
 
-        
+    def addRemotePlayer(self, player_id: str) -> Character:
+        if player_id in self.remote_players:
+            return self.remote_players[player_id]
+
+        remote = Character(self, "Furvival_Foco32", with_shadow=False)
+        remote.name = f"Remote_{player_id}"
+        remote.node.setName(remote.name)
+        remote.setCamera(self.cam)
+
+        if self.network_role == "host" and self.network_mode == "coop":
+            remote.createCollider(
+                "box",
+                debug=False,
+                box_size=(-0.25, -0.25, 0, 0.25, 0.25, 0.9),
+            )
+            remote.collider.collision_np.node().setIntoCollideMask(
+                BitMask32.allOff()
+            )
+            remote.collider.collision_np.node().setFromCollideMask(
+                self.terrain_mask | self.flower_mask
+            )
+            self.cTravEvent.addCollider(
+                remote.collider.collision_np,
+                self.handler,
+            )
+            queue = CollisionHandlerQueue()
+            self.remote_checkpoint_queues[player_id] = queue
+            self.remote_checkpoint_traverser.addCollider(
+                remote.collider.collision_np,
+                queue,
+            )
+            self.accept(
+                f"{remote.name}-into",
+                self.onRemoteCollisionStart,
+                [player_id],
+            )
+            self.accept(
+                f"{remote.name}-out",
+                self.onRemoteCollisionEnd,
+                [player_id],
+            )
+
+        self.remote_players[player_id] = remote
+        return remote
+
+    def removeRemotePlayer(self, player_id: str) -> None:
+        remote = self.remote_players.pop(player_id, None)
+        if remote is None:
+            return
+
+        if remote.collider is not None and hasattr(self, "cTravEvent"):
+            self.cTravEvent.removeCollider(remote.collider.collision_np)
+            self.remote_checkpoint_traverser.removeCollider(
+                remote.collider.collision_np
+            )
+            self.remote_checkpoint_queues.pop(player_id, None)
+            self.ignore(f"{remote.name}-into")
+            self.ignore(f"{remote.name}-out")
+
+        for component, occupants in self._collision_occupants.items():
+            occupants.discard(player_id)
+            component.setOnCollision(bool(occupants))
+        remote.remove()
+
+    def setCollisionPresence(
+        self,
+        component: ComponentBase,
+        player_id: str,
+        touching: bool,
+    ) -> None:
+        occupants = self._collision_occupants.setdefault(component, set())
+        if touching:
+            occupants.add(player_id)
+        else:
+            occupants.discard(player_id)
+        component.setOnCollision(bool(occupants))
+
+    def onRemoteCollisionStart(self, player_id: str, entry) -> None:
+        other = self.getGameObject(entry.getIntoNodePath())
+        if other is None:
+            return
+
+        self._handleRemoteCollisionStart(player_id, other)
+
+    def _handleRemoteCollisionStart(
+        self,
+        player_id: str,
+        other: ComponentBase,
+    ) -> None:
+        self.setCollisionPresence(other, player_id, True)
+        if other.name == "Dance_Flower":
+            if not self.terrain.isNextCheckpoint(other):
+                return
+            if self.flower is not None and self.flower != other:
+                self.flower.sprite_animator.play(
+                    direction="front",
+                    motion="idle",
+                    loop=False,
+                )
+            self.flower = other
+            self.respown_point = other.getPos()
+            other.sprite_animator.play(
+                direction="front",
+                motion="dance",
+                loop=True,
+            )
+            other.ignitionFunc()
+
+    def updateRemoteCheckpointCollisions(self) -> None:
+        if (
+            self.network_role != "host"
+            or self.network_mode != "coop"
+            or not self.remote_checkpoint_queues
+        ):
+            return
+
+        self.remote_checkpoint_traverser.traverse(self.render)
+        for player_id, queue in self.remote_checkpoint_queues.items():
+            queue.sortEntries()
+            touching = set()
+            for index in range(queue.getNumEntries()):
+                entry = queue.getEntry(index)
+                other = self.getGameObject(entry.getIntoNodePath())
+                if (
+                    other is not None
+                    and other.name == "Dance_Flower"
+                    and self.terrain.isNextCheckpoint(other)
+                ):
+                    touching.add(other)
+
+            current = {
+                component
+                for component, occupants in self._collision_occupants.items()
+                if player_id in occupants
+                and getattr(component, "checkpoint_index", None) is not None
+            }
+            for flower in touching - current:
+                self._handleRemoteCollisionStart(player_id, flower)
+            for flower in current - touching:
+                self.setCollisionPresence(flower, player_id, False)
+
+    def onRemoteCollisionEnd(self, player_id: str, entry) -> None:
+        other = self.getGameObject(entry.getIntoNodePath())
+        if other is not None:
+            self.setCollisionPresence(other, player_id, False)
+
+    def applyRemoteSnapshot(
+        self,
+        player_id: str,
+        state: dict,
+    ) -> None:
+        if player_id == self.local_player_id:
+            return
+
+        position = state.get("position")
+        if (
+            not isinstance(position, list)
+            or len(position) != 3
+            or any(
+                not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or abs(value) > 1_000_000
+                for value in position
+            )
+        ):
+            return
+
+        remote = self.addRemotePlayer(player_id)
+        remote.setPos(*position)
+        direction = state.get("direction")
+        motion = state.get("motion")
+        facing = state.get("world_facing")
+        if (
+            isinstance(facing, list)
+            and len(facing) == 2
+            and all(
+                isinstance(value, (int, float))
+                and not isinstance(value, bool)
+                and math.isfinite(value)
+                for value in facing
+            )
+        ):
+            facing_length = math.hypot(facing[0], facing[1])
+            if facing_length > 1e-6:
+                angle = math.radians(self.camera_angle)
+                screen_right = (
+                    facing[0] * math.cos(angle)
+                    - facing[1] * math.sin(angle)
+                )
+                screen_forward = (
+                    facing[0] * math.sin(angle)
+                    + facing[1] * math.cos(angle)
+                )
+                if abs(screen_right) > abs(screen_forward):
+                    direction = "right" if screen_right > 0 else "left"
+                elif abs(screen_forward) > 1e-6:
+                    direction = "back" if screen_forward > 0 else "front"
+
+        if isinstance(direction, str) and isinstance(motion, str):
+            animations = motion_data.get(remote.animator.name, {})
+            if direction not in animations or motion not in animations[direction]:
+                transmitted_direction = state.get("direction")
+                if (
+                    isinstance(transmitted_direction, str)
+                    and transmitted_direction in animations
+                    and motion in animations[transmitted_direction]
+                ):
+                    direction = transmitted_direction
+            if (
+                direction in animations
+                and motion in animations[direction]
+                and (direction, motion) != remote.getAnimation()
+            ):
+                remote.playAnimation(direction, motion)
+
+        world = state.get("world")
+        if (
+            self.network_mode == "coop"
+            and self.network_role == "client"
+            and isinstance(world, dict)
+        ):
+            self.terrain.applyNetworkState(world)
+            respawn = world.get("respawn_point")
+            if (
+                isinstance(respawn, list)
+                and len(respawn) == 3
+                and all(
+                    isinstance(value, (int, float))
+                    and math.isfinite(value)
+                    for value in respawn
+                )
+            ):
+                self.respown_point = LVector3f(*respawn)
+                if self._awaiting_shared_spawn:
+                    self.player.setPos(*respawn)
+                    self.player.actor_node.getPhysicsObject().setVelocity(
+                        Vec3(0, 0, 0)
+                    )
+                    self.player_pos = self.player.getPos()
+                    self.dx = 0.0
+                    self.dy = 0.0
+                    self.jump = False
+                    self.jump_count = 2
+                    self._awaiting_shared_spawn = False
+            background = world.get("background")
+            if (
+                isinstance(background, int)
+                and 0 <= background <= 2
+                and background != getattr(self, "background_index", None)
+            ):
+                self.setBackground(background)
+            game_time = world.get("game_time")
+            if (
+                isinstance(game_time, (int, float))
+                and math.isfinite(game_time)
+            ):
+                self.game_time = float(game_time)
+            if world.get("cleared") is True and not self.clear:
+                self.gameClear()
 
     def switchFullscreen(self) -> None:
         """
@@ -591,7 +899,7 @@ class Play(ShowBase):
             # 空中で壁に接触            
             self.player.setOnCollision(False)
 
-        other.setOnCollision(True)
+        self.setCollisionPresence(other, self.local_player_id, True)
 
     def onCollisionEndPlayer(self, entry):
         """
@@ -602,7 +910,7 @@ class Play(ShowBase):
         if other is None:
             return
 
-        other.setOnCollision(False)
+        self.setCollisionPresence(other, self.local_player_id, False)
 
     def onCollisionRed(self, entry):
         """
@@ -619,14 +927,21 @@ class Play(ShowBase):
         if other is None:
             return
         
+        client_coop = (
+            self.network_role == "client"
+            and self.network_mode == "coop"
+        )
+        is_next_checkpoint = self.terrain.isNextCheckpoint(other)
         if self.flower is not None and self.flower != other:
             self.flower.sprite_animator.play(direction="front", motion="idle", loop=False)
-            self.respown_point = other.getPos()
+            if not client_coop and is_next_checkpoint:
+                self.respown_point = other.getPos()
         if other.sprite_animator.play(direction="front", motion="dance", loop=True):
             self.flower = other
-            self.flower.ignitionFunc()
+            if not client_coop:
+                self.flower.ignitionFunc()
 
-        other.setOnCollision(True)
+        self.setCollisionPresence(other, self.local_player_id, True)
 
     def onCollisionEndDanceFlower(self, entry):
         """
@@ -637,7 +952,7 @@ class Play(ShowBase):
         if other is None:
             return
 
-        other.setOnCollision(False)
+        self.setCollisionPresence(other, self.local_player_id, False)
 
     def getRayDistance(self, name: str) -> float | None:
         """
@@ -759,6 +1074,7 @@ class Play(ShowBase):
         """
         背景を変更する際に使う関数
         """
+        self.background_index = number
         data = self.background_data["backgrounds"][str(number)]
         texture = self.loader.loadTexture(path.image_path(data["name"]))
         self.background.setTexture(texture, 1)
@@ -771,6 +1087,11 @@ class Play(ShowBase):
             color["b"],
             color["a"],
         ))
+
+    def restoreTitleBackground(self) -> None:
+        self.background.setTexture(self.title_background_texture, 1)
+        self.background.setScale(self.title_background_scale)
+        self.background.setPos(self.title_background_position)
 
     def playerRespown(self) -> None:
         """
@@ -788,19 +1109,22 @@ class Play(ShowBase):
         """
         音を流す
         """
-        self.se_jump.play()
+        if self.se_enabled:
+            self.se_jump.play()
 
     def playBack(self) -> None:
         """
         音を流す
         """
-        self.se_back.play()
+        if self.se_enabled:
+            self.se_back.play()
 
     def playSave(self) -> None:
         """
         音を流す
         """
-        self.se_save.play()
+        if self.se_enabled:
+            self.se_save.play()
 
     def playClear(self) -> None:
         """
@@ -861,7 +1185,7 @@ class Play(ShowBase):
         hours, remainder = divmod(total_seconds, 3600)
         minutes, seconds = divmod(remainder, 60)
 
-        text = f"Finished!\nYour time: {hours} h {minutes} m {seconds} s!"
+        text = f"ゲームクリア！\nクリアタイム: {hours}時間 {minutes}分 {seconds}秒"
         self.clear_text = OnscreenText(
             text=text,
             parent=self.aspect2d,
@@ -873,7 +1197,7 @@ class Play(ShowBase):
             mayChange=False,
         )
         self.clear_sub_text = OnscreenText(
-            text=f"please push 'escape'",
+            text="Escapeキーを押してください",
             parent=self.aspect2d,
             pos=(0, 0.2),
             scale=0.08,
@@ -983,6 +1307,12 @@ class Play(ShowBase):
         # ワールド座標での移動量をカメラ基準に変換
         screen_right = self.dx * right_x + self.dy * right_y
         screen_forward = self.dx * forward_x + self.dy * forward_y
+        facing_length = math.hypot(self.dx, self.dy)
+        if facing_length > 1e-6:
+            self.player_facing = (
+                self.dx / facing_length,
+                self.dy / facing_length,
+            )
 
         # WASD の入力
         input_x = (
@@ -1167,7 +1497,11 @@ class Play(ShowBase):
         mouse_dx = 0.0
         mouse_dy = 0.0
 
-        if self.mouseWatcherNode.hasMouse():
+        if (
+            not self.paused
+            and self.mouseWatcherNode is not None
+            and self.mouseWatcherNode.hasMouse()
+        ):
             mouse = self.mouseWatcherNode.getMouse()
 
             # マウス座標は画面中央が (0, 0)
@@ -1301,8 +1635,14 @@ class Play(ShowBase):
         更新が必要な関数を呼び出す
         title_screen_controller terrain playerのupdate関数もここで呼ぶ
         """
+        dt = ClockObject.getGlobalClock().getDt()
+        if hasattr(self, "updateNetwork"):
+            self.updateNetwork(dt)
+
+        if self._awaiting_shared_spawn:
+            return Task.cont
+
         if not self.title:
-            dt = ClockObject.getGlobalClock().getDt()
             if not self.clear:
                 self.game_time += dt
 
@@ -1312,11 +1652,21 @@ class Play(ShowBase):
             if self.player_pos.z < -5:
                 self.playerRespown()
 
+            for remote in self.remote_players.values():
+                remote.update(dt, run_logic=False)
+
             self.cTrav.traverse(self.render)
             self.cTravEvent.traverse(self.render)
+            self.updateRemoteCheckpointCollisions()
 
             self.player.update(dt)
-            self.terrain.update(dt)
+            self.terrain.update(
+                dt,
+                run_logic=not (
+                    self.network_role == "client"
+                    and self.network_mode == "coop"
+                ),
+            )
             self.updatePlayerRays()
             self.updatePlayerContactState()
             self.playerShadow(dt)
@@ -1331,5 +1681,58 @@ class Play(ShowBase):
     
 
     def exit(self):
+        if self.network_session is not None:
+            self.network_session.close()
         self.taskMgr.remove(self.taskMgr.getAllTasks())
         self.destroy()
+
+    def cleanupGame(self) -> None:
+        self.game_bgm.stop()
+        self.taskMgr.remove("fadeOutBGM")
+
+        for player_id in list(self.remote_players):
+            self.removeRemotePlayer(player_id)
+
+        if hasattr(self, "terrain") and self.terrain is not None:
+            self.terrain.remove()
+            self.terrain = None
+
+        if hasattr(self, "player"):
+            collider = self.player.collider
+            if collider is not None:
+                self.cTrav.removeCollider(collider.collision_np)
+                self.cTravEvent.removeCollider(collider.collision_np)
+                self.physics_handler.removeCollider(collider.collision_np)
+            self.cTravEvent.removeCollider(self.flower_sensor_np)
+            if self.player.actor_node is not None:
+                self.physicsMgr.removePhysicalNode(self.player.actor_node)
+            self.player.remove()
+            del self.player
+
+        for data in getattr(self, "ray_nodes", {}).values():
+            self.ray_traverser.removeCollider(data["node_path"])
+            data["node_path"].removeNode()
+
+        player_light = getattr(self, "player_light_np", None)
+        if player_light is not None:
+            player_light.removeNode()
+            self.player_light_np = None
+
+        for event in (
+            "Furvival_Foco32-into",
+            "Furvival_Foco32-out",
+            "Furvival_Foco32-into-Red",
+            "Furvival_Foco32-into-Dance_Flower",
+            "Furvival_Foco32-out-Dance_Flower",
+        ):
+            self.ignore(event)
+
+        for text_name in ("clear_text", "clear_sub_text"):
+            text = getattr(self, text_name, None)
+            if text is not None:
+                text.destroy()
+                delattr(self, text_name)
+
+        self.cam.setTransform(self.render, self.title_camera_transform)
+        self.flower = None
+        self._collision_occupants.clear()
