@@ -10,5 +10,5 @@ wheels/
 .venv
 
 # My file
-テスト用.txt
+local/
 .DS_Store
