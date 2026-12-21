@@ -1,7 +1,7 @@
 from copy import copy
 from typing import Callable
 from direct.showbase.ShowBase import ShowBase
-import lib.src.components.collider as col
+from lib.src.components.collider import Collider
 from panda3d.core import (
     NodePath,
     BitMask32
@@ -28,6 +28,9 @@ class ComponentBase:
         self.on_collision = False
         self.on_trigger = False
 
+        self.default_scale = [1, 1, 1]
+        self.default_model_scale = [1, 1, 1]
+
         self.model = None
 
         self.node = self.parent.attachNewNode(name)
@@ -49,9 +52,7 @@ class ComponentBase:
 
     def createCollider(
         self,
-        collision_type: str,
         debug: bool = False,
-        sphere_size: tuple = (0, 0, 0.5, 0.45),
         box_size: tuple = (-1, -1, -1, 1, 1, 1),
         into_mask=BitMask32.bit(1),
     ) -> None:
@@ -59,12 +60,10 @@ class ComponentBase:
         コライダーを生成する
         """
 
-        self.collider = col.Collider(
+        self.collider = Collider(
             parent=self.node,
             name=self.name,
-            collision_type=collision_type,
             debug=debug,
-            sphere_size=sphere_size,
             box_size=box_size,
             into_mask=into_mask,
         )
@@ -98,15 +97,51 @@ class ComponentBase:
         x: float,
         y: float | None = None,
         z: float | None = None,
+        is_default: bool = False,
     ) -> None:
         """
         スケールを設定する
         """
 
         if y is None or z is None:
-            self.node.setScale(x)
+            if not is_default:
+                self.node.setScale(x * self.default_scale[0], x * self.default_scale[1], x * self.default_scale[2])
+            else:
+                self.node.setScale(x, x, x)
         else:
-            self.node.setScale(x, y, z)
+            if not is_default:
+                self.node.setScale(x * self.default_scale[0], y * self.default_scale[1], z * self.default_scale[2])
+            else:
+                self.node.setScale(x, y, z)
+
+        if is_default:
+            self.default_scale = [x, y if y is not None else x, z if z is not None else x]
+
+    def setModelScale(
+        self,
+        x: float,
+        y: float | None = None,
+        z: float | None = None,
+        is_default: bool = False,
+    ) -> None:
+        """
+        モデルのスケールを設定する
+        """
+
+        if self.model is not None:
+            if y is None or z is None:
+                if not is_default:
+                    self.model.setScale(x * self.default_model_scale[0], x * self.default_model_scale[1], x * self.default_model_scale[2])
+                else:
+                    self.model.setScale(x, x, x)
+            else:
+                if not is_default:
+                    self.model.setScale(x * self.default_model_scale[0], y * self.default_model_scale[1], z * self.default_model_scale[2])
+                else:
+                    self.model.setScale(x, y, z)
+
+        if is_default:
+            self.default_model_scale = [x, y if y is not None else x, z if z is not None else x]
 
     def setRotate(self, h, p=0, r=0) -> None:
         """
@@ -174,7 +209,9 @@ class ComponentBase:
         """
         削除する
         """
-        self.node.removeNode()
+        self.self_func = None
+        if not self.node.isEmpty():
+            self.node.removeNode()
 
     def copy(self, parent: NodePath | None = None):
         """複製済みモデルから独立したコンポーネントを作成する。"""
@@ -198,7 +235,6 @@ class ComponentBase:
                 clone.model,
                 self.animator.name,
                 self.animator.json_data,
-                self.animator.is_3d,
             )
             clone.animator.play(
                 self.animator.direction,
