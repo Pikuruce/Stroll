@@ -5,7 +5,7 @@ import lib.utils.app_config as ac
 import lib.src.components.terrain as terrain
 from lib.src.components.character import Character
 from lib.src.components.keyboard_controller import KeyboardController
-from lib.src.components.sprite_animator import motion_data
+from lib.src.composables.dicts import all_animation_data
 from lib.src.composables.component_base import ComponentBase
 from direct.task import Task
 import math
@@ -147,6 +147,8 @@ class Play(ShowBase):
         """
         self.clear = False
         self.game_time = 0.0
+        self.watering_cans = 0
+        self.holding_watering_can: ComponentBase | None = None
         self.jump = False
         self.jump_count = 2
         self.jump_cooltime = 0.3
@@ -416,7 +418,7 @@ class Play(ShowBase):
             gravity_force=self.gravity_force,
         )
         self.player.setPos(0, 0, 2)
-        self.player.createCollider("box", debug=self.debug, box_size=(-half_x, -half_y, 0, half_x, half_y, height))
+        self.player.createCollider(debug=self.debug, box_size=(-half_x, -half_y, 0, half_x, half_y, height))
         self.player.setCamera(self.cam)
         self.player_pos = self.player.getPos()
 
@@ -608,7 +610,6 @@ class Play(ShowBase):
 
         if self.network_role == "host" and self.network_mode == "coop":
             remote.createCollider(
-                "box",
                 debug=False,
                 box_size=(-0.25, -0.25, 0, 0.25, 0.25, 0.9),
             )
@@ -796,7 +797,7 @@ class Play(ShowBase):
                     direction = "back" if screen_forward > 0 else "front"
 
         if isinstance(direction, str) and isinstance(motion, str):
-            animations = motion_data.get(remote.animator.name, {})
+            animations = all_animation_data.get(remote.animator.name, {})
             if direction not in animations or motion not in animations[direction]:
                 transmitted_direction = state.get("direction")
                 if (
@@ -1105,6 +1106,10 @@ class Play(ShowBase):
         self.jump = False
         self.playBack()
 
+        if self.holding_watering_can:
+            self.holding_watering_can.setOnTrigger(True)
+            self.holding_watering_can = None
+
     def playJump(self) -> None:
         """
         音を流す
@@ -1185,7 +1190,7 @@ class Play(ShowBase):
         hours, remainder = divmod(total_seconds, 3600)
         minutes, seconds = divmod(remainder, 60)
 
-        text = f"ゲームクリア！\nクリアタイム: {hours}時間 {minutes}分 {seconds}秒"
+        text = f"ゲームクリア！\nクリアタイム: {hours}時間 {minutes}分 {seconds}秒\nじょうろ: {self.watering_cans}個"
         self.clear_text = OnscreenText(
             text=text,
             parent=self.aspect2d,
@@ -1199,7 +1204,7 @@ class Play(ShowBase):
         self.clear_sub_text = OnscreenText(
             text="Escapeキーを押してください",
             parent=self.aspect2d,
-            pos=(0, 0.2),
+            pos=(0, -0.2),
             scale=0.08,
             fg=(1, 1, 0, 1),
             font=self.game_font,
