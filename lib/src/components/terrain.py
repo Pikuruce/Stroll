@@ -184,7 +184,7 @@ class Terrain():
 
             if target.on_trigger:
                 target.setOnTrigger(False)
-                target.setPos(target.init_pos.x, target.init_pos.y + offset_y, target.init_pos.z)
+                target.setPos(target.init_pos.x, target.init_pos.y, target.init_pos.z)
                 holded = False
 
             if holded:
