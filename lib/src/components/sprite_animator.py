@@ -1,27 +1,47 @@
 from typing import Any
-from panda3d.core import NodePath, TextureStage
-from lib.src.composables.dicts import all_animation_data
+import lib.utils.asset_path as path
 
-class AnimatorBase:
+from panda3d.core import NodePath, TextureStage
+
+motion_data = path.motion_data()
+
+class SpriteAnimator:
     def __init__(
         self,
         node: NodePath,
         name: str,
         json_data: dict[str, Any],
+        is_3d: bool = False,
     ):
         self.node = node
         self.stage = TextureStage.getDefault()
         self.json_data = json_data
         self.name = name
+        self.is_3d = is_3d
 
         self.sprite_width = self.json_data["meta"]["size"]["w"]
         self.sprite_height = self.json_data["meta"]["size"]["h"]
 
-        self.direction = all_animation_data[self.name].keys().__iter__().__next__()
-        self.motion = all_animation_data[self.name][self.direction].keys().__iter__().__next__()
+        self.direction = motion_data[self.name].keys().__iter__().__next__()
+        self.motion = motion_data[self.name][self.direction].keys().__iter__().__next__()
         self.frame_index = 0
         self.elapsed_time = 0.0
         self.loop = True
+
+        stage = TextureStage.getDefault()
+        # 1コマ分のUV範囲に縮小
+        ratio_x = self.json_data["frames"][self.name + "0.png"]["sourceSize"]["w"] / self.sprite_width
+        ratio_y = self.json_data["frames"][self.name + "0.png"]["sourceSize"]["h"] / self.sprite_height
+        
+        if not self.is_3d:
+            self.node.setTexScale(stage, ratio_x, ratio_y)
+
+
+        self.setFrame(
+            self.direction,
+            self.motion,
+            self.frame_index,
+        )
 
     def setFrame(
         self,
@@ -32,7 +52,7 @@ class AnimatorBase:
         """
         スプライトシートの指定位置を表示する
         """
-        frame_data = all_animation_data[self.name][direction][motion][frame_index]
+        frame_data = motion_data[self.name][direction][motion][frame_index]
         frame_number, duration = frame_data
 
         offset_data = self.json_data["frames"][
@@ -83,7 +103,7 @@ class AnimatorBase:
 
         時間経過とともにモーションを進める
         """
-        frames = all_animation_data[self.name][self.direction][self.motion]
+        frames = motion_data[self.name][self.direction][self.motion]
 
         # 現在のフレームの表示時間
         _, duration = frames[self.frame_index]
