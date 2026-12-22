@@ -2,7 +2,7 @@ from pathlib import Path
 import math
 from direct.showbase.ShowBase import ShowBase
 import lib.utils.asset_path as path
-from lib.src.components.sprite_animator import SpriteAnimator
+from lib.src.components.character_animator import CharacterAnimator
 from lib.src.composables.component_base import ComponentBase
 from panda3d.core import (
     CardMaker,
@@ -78,11 +78,10 @@ class Character(ComponentBase):
         model.setTwoSided(self.is_two_sided)
         model.setTransparency(TransparencyAttrib.MAlpha)
 
-        self.animator = SpriteAnimator(
+        self.animator = CharacterAnimator(
             model,
             name,
             json_data,
-            is_3d=False
         )
 
         self.animator.play("front", "idle")

@@ -1,10 +1,11 @@
 from lib.src.components.character import Character
 from lib.src.components.object import Object
 from lib.src.composables.component_base import ComponentBase
-from lib.src.components.sprite_animator import motion_data
+from lib.src.composables.dicts import all_animation_data
 from panda3d.core import BitMask32
 from typing import Callable
 import math
+from lib.src.composables.component_scinario import moveAround, moveByCollision, moveRotation
 
 class Terrain():
 
@@ -114,113 +115,6 @@ class Terrain():
         for obj in obj_list:
             obj.setSelfFunction(func=func_factory())
 
-    # 周回移動関数
-    def moveAround(self,
-        target_vector: list[tuple[float, float, float]],
-        loop: bool = False,
-        speed: float = 1.0,
-    ) -> Callable[[ComponentBase, float], None]:
-        """
-        オブジェクトに個別でセットするための関数を返す関数
-
-        目的地点を周回させるための関数を返す
-        """
-        if not target_vector:
-            raise ValueError("target_vector must not be empty")
-        if speed <= 0:
-            raise ValueError("speed must be greater than 0")
-
-        # 移動状態を、この関数専用に保持する
-        points = None
-        target_index = 1
-        direction = 1
-
-        def func(target: ComponentBase, dt: float) -> None:
-            nonlocal points, target_index, direction
-
-            # 初回実行時に、初期位置と各目的地を計算する
-            if points is None:
-                if target.init_pos is None:
-                    raise ValueError(
-                        "init_pos must be set before using moveAround"
-                    )
-
-                start = target.init_pos
-                current = (start.x, start.y, start.z)
-                points = [current]
-
-                for x, y, z in target_vector:
-                    current = (
-                        current[0] + x,
-                        current[1] + y,
-                        current[2] + z,
-                    )
-                    points.append(current)
-
-            # 現在位置と目的地
-            pos = target.getPos()
-            destination = points[target_index]
-
-            dx = destination[0] - pos.x
-            dy = destination[1] - pos.y
-            dz = destination[2] - pos.z
-
-            distance = math.sqrt(dx * dx + dy * dy + dz * dz)
-            step = speed * dt
-
-            # 目的地に到着、または通り過ぎる場合
-            if distance <= step or distance < 1e-6:
-                target.setPos(
-                    destination[0],
-                    destination[1],
-                    destination[2],
-                )
-
-                # 次の目的地を決める
-                if loop:
-                    # 最後の地点まで来たら初期位置へ戻る
-                    target_index = (
-                        0
-                        if target_index == len(points) - 1
-                        else target_index + 1
-                    )
-                else:
-                    # 端まで来たら進行方向を反転する
-                    if target_index == len(points) - 1:
-                        direction = -1
-                    elif target_index == 0:
-                        direction = 1
-
-                    target_index += direction
-
-            else:
-                # 目的地に向かって一定速度で移動する
-                ratio = step / distance
-
-                target.setPos(
-                    pos.x + dx * ratio,
-                    pos.y + dy * ratio,
-                    pos.z + dz * ratio,
-                )
-
-        return func
-
-    # 衝突で開始する移動
-    def moveByCollision(self,
-            target_vector: list[tuple[float, float, float]],
-            loop: bool = False,
-            speed: float = 1.0,):
-        """
-        オブジェクトに個別でセットするための関数を返す関数
-
-        プレイヤーとの衝突がきっかけで動き始めるオブジェクトのための関数
-        """
-        f = self.moveAround(target_vector, loop, speed)
-        def func(target: ComponentBase, dt: float) -> None:
-            if target.on_collision or target.getPos() != target.init_pos:
-                f(target, dt)
-        return func
-
     # オブジェクト設置用関数
     def plane(self,
         name: str,
@@ -242,7 +136,7 @@ class Terrain():
                         f"{name}:{x:.3f}:{y:.3f}:{z:.3f}"
                     )
                     self.network_objects[obj.network_id] = obj
-                    obj.createCollider("box", debug=self.debug)
+                    obj.createCollider(debug=self.debug)
                     obj.collider.collision_np.node().setIntoCollideMask(self.game.terrain_mask)
                     obj_list.append(obj)
         return obj_list
@@ -256,6 +150,54 @@ class Terrain():
 
         return self.object_prototypes[name]
 
+    def generateAir(self, x: float, y: float, z: float, func: Callable) -> ComponentBase:
+        """
+        Airを生成する
+        """
+        offset_y = self.section_count * self.save_span
+        air = Object(self.game, "Air")
+        air.setPos(x, y + offset_y, z, init_pos=True)
+        air.setSelfFunction(func)
+
+        return air
+
+    def generateWateringCan(self, x: float = None, y: float = None, z: float = None, air: ComponentBase = None) -> ComponentBase:
+        """
+        WateringCanを生成する
+        """
+        watering_can = Object(self.game, "WateringCan")
+        watering_can.createCollider(debug=self.debug)
+        watering_can.collider.collision_np.node().setIntoCollideMask(self.game.flower_mask)
+        offset_y = self.section_count * self.save_span
+        if x != None and y != None and z != None:
+            watering_can.setPos(x, y + offset_y, z, init_pos=True)
+        holded = False
+        rot_func = moveRotation([(36000, 0, 0)], loop=True, speed=90)
+        def func(target: ComponentBase, dt: float) -> None:
+            nonlocal holded
+
+            rot_func(target, dt)
+
+            if target.on_collision and not holded:
+                self.game.holding_watering_can = target
+                holded = True
+
+            if target.on_trigger:
+                target.setOnTrigger(False)
+                target.setPos(target.init_pos.x, target.init_pos.y + offset_y, target.init_pos.z)
+                holded = False
+
+            if holded:
+                player_pos = self.game.player.getPos()
+                target.setPos(player_pos.x, player_pos.y, player_pos.z + 1.0)
+
+            elif not holded and air is not None:
+                pos = air.getPos()
+                target.setPos(pos.x, pos.y, pos.z)
+
+        watering_can.setSelfFunction(func)
+        return watering_can
+
     # キャラ(花)生成関数
     def generateFlower(self, is_start: bool = False) -> ComponentBase:
         """
@@ -267,7 +209,6 @@ class Terrain():
         flower.setScale(1.5, 1.5, 1.5)
         flower.setCamera(self.game.cam)
         flower.createCollider(
-            "box",
             self.debug,
             box_size=(-0.3, -0.3, 0, 0.3, 0.3, 0.5),
         )
@@ -295,6 +236,11 @@ class Terrain():
             self.game.respown_point = target.getPos()
             self.flowerSEFunc(flower_section)(target, dt)
             self.advanceSection(flower_section)
+
+            if self.game.holding_watering_can:
+                self.game.holding_watering_can.node.hide()
+                self.game.holding_watering_can = None
+                self.game.watering_cans += 1
 
         flower.setSelfFunction(func)
         return flower
@@ -451,9 +397,9 @@ class Terrain():
                 and all(isinstance(value, str) for value in animation)
                 and component.animator is not None
                 and animation[0]
-                in motion_data.get(component.animator.name, {})
+                in all_animation_data.get(component.animator.name, {})
                 and animation[1]
-                in motion_data[component.animator.name][animation[0]]
+                in all_animation_data[component.animator.name][animation[0]]
                 and tuple(animation) != (
                     component.animator.direction,
                     component.animator.motion,
@@ -488,12 +434,16 @@ class Terrain():
     def sec1(self) -> list[ComponentBase]:
         obj = []
         obj.extend(self.plane(name="Grass", offset=(0, 10, 0), point1=(0, 0, 0), point2=(0, 20, 0)))
+        obj.append(self.generateWateringCan(0, 15, 2))
         return obj
 
     # 二段ジャンプ
     def sec2(self) -> list[ComponentBase]:
         obj = []
         obj.extend(self.plane(name="Grass", offset=(0, 15, 0), point1=(0, 0, 0), point2=(0, 10, 0)))
+        air = self.generateAir(0, 15, 5, moveAround([(0, 10, 0)], speed=2.5))
+        obj.append(air)
+        obj.append(self.generateWateringCan(0, 15, 5, air=air))
         return obj
 
     # レッドブロック
@@ -501,6 +451,7 @@ class Terrain():
         obj = []
         obj.extend(self.plane(name="Grass", offset=(0, 10, 0), point1=(0, 0, 0), point2=(0, 20, 0)))
         obj.extend(self.plane(name="Red", offset=(0, 20, 0), point1=(0, 0, 2), point2=(0, 6, 2)))
+        obj.append(self.generateWateringCan(3, 23, 2))
         return obj
 
     # 壁キック
@@ -509,6 +460,7 @@ class Terrain():
         obj.extend(self.plane(name="Grass", offset=(0, 10, 0), point1=(0, 0, 0), point2=(0, 20, 0)))
         obj.extend(self.plane(name="Stone", offset=(0, 15, 0), point1=(-5, 0, 2), point2=(5, 0, 10)))
         obj.extend(self.plane(name="Stone", offset=(0, 9, 0), point1=(0, 0, 6), point2=(0, 0, 14)))
+        obj.append(self.generateWateringCan(0, 9, 22))
         return obj
 
     # 動くブロック
@@ -517,10 +469,13 @@ class Terrain():
         obj.extend(self.plane(name="Dart", offset=(0, 10, 0), point1=(0, 0, 0), point2=(0, 20, 0)))
         red1 = self.plane(name="Red", offset=(0, 10, 2), point1=(0, 0, 0), point2=(0, 0, 0))
         red2 = self.plane(name="Red", offset=(0, 10, 2), point1=(0, 20, 0), point2=(0, 20, 0))
-        self.setFunc(red1, lambda: self.moveAround([(0, 10, 0)], speed=2))
-        self.setFunc(red2, lambda: self.moveAround([(0, -10, 0)], speed=2))
+        self.setFunc(red1, lambda: moveAround([(0, 10, 0)], speed=2))
+        self.setFunc(red2, lambda: moveAround([(0, -10, 0)], speed=2))
         obj.extend(red1)
         obj.extend(red2)
+        air = self.generateAir(0, 10, 4, moveAround([(0, 10, 0)], speed=2))
+        obj.append(air)
+        obj.append(self.generateWateringCan(0, 10, 4, air=air))
         return obj
 
     # チュートリアル終了
@@ -532,9 +487,12 @@ class Terrain():
         red = self.plane(name="Red", offset=(6, 10, 2), point1=(0, 0, 0), point2=(0, 20, 0), step=4)
         self.setFunc(
             red,
-            lambda: self.moveAround([(-12, 0, 0), (0, 4, 0), (12, 0, 0)], loop=True, speed=3),
+            lambda: moveAround([(-12, 0, 0), (0, 4, 0), (12, 0, 0)], loop=True, speed=3),
         )
         obj.extend(red)
+        air = self.generateAir(6, 20, 2, moveAround([(-12, 0, 0), (0, 4, 0), (12, 0, 0)], loop=True, speed=3))
+        obj.append(air)
+        obj.append(self.generateWateringCan(6, 20, 2, air=air))
         return obj
 
     # 壁づたい
@@ -542,6 +500,7 @@ class Terrain():
         obj = []
         obj.extend(self.plane(name="Stone", offset=(-2, 5, 0), point1=(0, 0, 0), point2=(0, 30, 16)))
         obj.extend(self.plane(name="Stone", offset=(-1, 5, 0), point1=(0, 0, 0), point2=(0, 30, 0), step=6))
+        obj.append(self.generateWateringCan(0, 15, -5))
         return obj
 
 
@@ -553,19 +512,22 @@ class Terrain():
         dart3 = self.plane(name="Grass", offset=(0, 6, 0), point1=(2, 24, 6), point2=(4, 26, 6))
         self.setFunc(
             dart1,
-            lambda: self.moveAround([(0, 0, 8)], speed=2)
+            lambda: moveAround([(0, 0, 8)], speed=2)
         )
         self.setFunc(
             dart2,
-            lambda: self.moveAround([(0, 0, -4)], speed=2)
+            lambda: moveAround([(0, 0, -4)], speed=2)
         )
         self.setFunc(
             dart3,
-            lambda: self.moveAround([(0, 0, -6)], speed=2)
+            lambda: moveAround([(0, 0, -6)], speed=2)
         )
         obj.extend(dart1)
         obj.extend(dart2)
         obj.extend(dart3)
+        air = self.generateAir(0, 20, 8, moveAround([(0, 10, 0), (-5, 0, 0), (0, -10, 0)], loop=True, speed=2))
+        obj.append(air)
+        obj.append(self.generateWateringCan(0, 20, 8, air=air))
         return obj
 
     # Redよけ渡
@@ -577,14 +539,17 @@ class Terrain():
         red2 = self.plane(name="Red", offset=(4, 10, 2), point1=(0, 20, 0), point2=(0, 20, 8))
         self.setFunc(
             red1,
-            lambda: self.moveAround([(0, 20, 0), (4, 0, 0), (0, -20, 0)], True, 12)
+            lambda: moveAround([(0, 20, 0), (4, 0, 0), (0, -20, 0)], True, 12)
         )
         self.setFunc(
             red2,
-            lambda: self.moveAround([(0, -20, 0), (4, 0, 0), (0, 20, 0)], True, 12)
+            lambda: moveAround([(0, -20, 0), (4, 0, 0), (0, 20, 0)], True, 12)
         )
         obj.extend(red1)
         obj.extend(red2)
+        air = self.generateAir(-4, 10, 2, moveAround([(0, 20, 0), (8, 0, 0), (0, -20, 0)], speed=12))
+        obj.append(air)
+        obj.append(self.generateWateringCan(-6, 10, 2, air=air))
         return obj
 
     # リフト
@@ -596,9 +561,10 @@ class Terrain():
         dart = self.plane(name="Dart", offset=(0, 4, 0), point1=(-1, 0, 0), point2=(1, 2, 0))
         self.setFunc(
             dart,
-            lambda: self.moveByCollision([(0, 30, 0)], speed=2)
+            lambda: moveByCollision([(0, 30, 0)], speed=2)
         )
         obj.extend(dart)
+        obj.append(self.generateWateringCan(0, 9, 22))
         return obj
 
     # ハードル走
@@ -611,9 +577,10 @@ class Terrain():
         dart1 = self.plane(name="Dart", offset=(-2, 4, 0), point1=(0, 0, 0), point2=(4, 32, 0))
         self.setFunc(
             dart1,
-            lambda: self.moveByCollision([(0, 0, -10)], speed=4)
+            lambda: moveByCollision([(0, 0, -10)], speed=4)
         )
         obj.extend(dart1)
+        obj.append(self.generateWateringCan(0, 21, -1))
         return obj
 
     # 迫り来る壁
@@ -622,16 +589,19 @@ class Terrain():
         dart1 = self.plane(name="Dart", offset=(-2, 4, 0), point1=(0, 0, 0), point2=(4, 32, 0))
         self.setFunc(
             dart1,
-            lambda: self.moveByCollision([(0, 0, 10)], speed=4)
+            lambda: moveByCollision([(0, 0, 10)], speed=4)
         )
         obj.extend(dart1)
 
         red1 = self.plane(name="Red", offset=(-4, 4, 2), point1=(0, 0, 0), point2=(8, 0, 10))
         self.setFunc(
             red1,
-            lambda: self.moveAround([(0, 32, 0)], speed=5)
+            lambda: moveAround([(0, 32, 0)], speed=5)
         )
         obj.extend(red1)
+        air = self.generateAir(0, 36, 16, moveAround([(0, -32, 0)], speed=5))
+        obj.append(air)
+        obj.append(self.generateWateringCan(0, 36, 16, air=air))
         return obj
 
     # 乗り継ぎリフト
@@ -640,21 +610,21 @@ class Terrain():
         dart1 = self.plane(name="Dart", offset=(-2, 4, 0), point1=(0, 0, 0), point2=(0, 0, 0))
         self.setFunc(
             dart1,
-            lambda: self.moveByCollision([(0, 10, 0)], speed=3)
+            lambda: moveByCollision([(0, 10, 0)], speed=3)
         )
         obj.extend(dart1)
 
         dart2 = self.plane(name="Dart", offset=(2, 14, 0), point1=(0, 0, 0), point2=(0, 0, 0))
         self.setFunc(
             dart2,
-            lambda: self.moveByCollision([(0, 10, 0)], speed=3)
+            lambda: moveByCollision([(0, 10, 0)], speed=3)
         )
         obj.extend(dart2)
 
         dart3 = self.plane(name="Dart", offset=(-2, 24, 0), point1=(0, 0, 0), point2=(0, 0, 0))
         self.setFunc(
             dart3,
-            lambda: self.moveByCollision([(0, 10, 0)], speed=3)
+            lambda: moveByCollision([(0, 10, 0)], speed=3)
         )
         obj.extend(dart3)
 
@@ -662,6 +632,7 @@ class Terrain():
         obj.extend(self.plane(name="Red", offset=(-4, 18, 2), point1=(0, 0, 0), point2=(2, 0, 8)))
         obj.extend(self.plane(name="Red", offset=(2, 8, 2), point1=(0, 0, 0), point2=(2, 0, 8)))
         obj.extend(self.plane(name="Red", offset=(2, 24, 2), point1=(0, 0, 0), point2=(2, 0, 8)))
+        obj.append(self.generateWateringCan(2, 10, 2))
         return obj
 
     # 縄跳び
@@ -670,15 +641,18 @@ class Terrain():
         dart = self.plane(name="Dart", offset=(-2, 4, 0), point1=(0, 0, 0), point2=(4, 2, 0))
         self.setFunc(
             dart,
-            lambda: self.moveByCollision([(0, 30, 0)], speed=2)
+            lambda: moveByCollision([(0, 30, 0)], speed=2)
         )
         obj.extend(dart)
         red = self.plane(name="Red", offset=(-2, 36, 2), point1=(0, 0, 0), point2=(4, 0, 0))
         self.setFunc(
             red,
-            lambda: self.moveAround([(0, -32, 0)], speed=8)
+            lambda: moveAround([(0, -32, 0)], speed=8)
         )
         obj.extend(red)
+        air = self.generateAir(0, 36, 8, moveAround([(0, -32, 0)], speed=8))
+        obj.append(air)
+        obj.append(self.generateWateringCan(0, 36, 8, air=air))
         return obj
 
     # 半マス乗り
@@ -690,6 +664,7 @@ class Terrain():
         obj.extend(self.plane(name="Red", offset=(5, 20, 2), point1=(0, 0, 0), point2=(0, 0, 0)))
         obj.extend(self.plane(name="Stone", offset=(10, 30, 0), point1=(0, 0, 0), point2=(0, 0, 0)))
         obj.extend(self.plane(name="Red", offset=(11, 30, 2), point1=(0, 0, 0), point2=(0, 0, 0)))
+        obj.append(self.generateWateringCan(7, 20, 2))
         return obj
 
     # 駆け足
@@ -698,7 +673,7 @@ class Terrain():
         dart = self.plane(name="Dart", offset=(0, 4, 0), point1=(0, 0, 0), point2=(0, 0, 0))
         self.setFunc(
             dart,
-            lambda: self.moveByCollision([(8, 0, 0), (0, 22, 0), (0, 0, 12), (-12, 0, 0)], speed=10)
+            lambda: moveByCollision([(8, 0, 0), (0, 22, 0), (0, 0, 12), (-12, 0, 0)], speed=10)
         )
         obj.extend(dart)
         obj.extend(self.plane(name="Stone", offset=(-2, 12, 2), point1=(0, 0, 0), point2=(0, 0, 8)))
@@ -709,6 +684,7 @@ class Terrain():
         obj.extend(self.plane(name="Red", offset=(4, 26, 12), point1=(0, 0, 0), point2=(2, 0, 0)))
         obj.extend(self.plane(name="Red", offset=(-4, 26, 12), point1=(0, 0, 0), point2=(2, 0, 0)))
         obj.extend(self.plane(name="Red", offset=(-4, 26, 2), point1=(0, 0, 0), point2=(10, 0, 8)))
+        obj.append(self.generateWateringCan(4, 26, 18))
         return obj
 
     # 壁よけ
@@ -719,20 +695,21 @@ class Terrain():
         stone = self.plane(name="Stone", offset=(-2, 4, 2), point1=(0, 0, 0), point2=(4, 0, 2))
         self.setFunc(
             stone,
-            lambda: self.moveAround([(0, 32, 0)], speed=15)
+            lambda: moveAround([(0, 32, 0)], speed=15)
         )
         obj.extend(stone)
 
         stone = self.plane(name="Stone", offset=(-2, 36, 6), point1=(0, 0, 0), point2=(4, 0, 2))
         self.setFunc(
             stone,
-            lambda: self.moveAround([(0, -32, 0)], speed=10)
+            lambda: moveAround([(0, -32, 0)], speed=10)
         )
         obj.extend(stone)
 
         obj.extend(self.plane(name="Red", offset=(-4, 6, 6), point1=(0, 0, 0), point2=(8, 0, 8)))
         obj.extend(self.plane(name="Red", offset=(-4, 20, 2), point1=(0, 0, 0), point2=(8, 0, 2)))
         obj.extend(self.plane(name="Red", offset=(-4, 34, 6), point1=(0, 0, 0), point2=(8, 0, 8)))
+        obj.append(self.generateWateringCan(0, 20, 15))
         return obj
 
     # 柱
@@ -746,20 +723,23 @@ class Terrain():
         stone3 = self.plane(name="Stone", offset=(6, 12, 16), point1=(0, 0, 0), point2=(0, 0, 4))
         self.setFunc(
             stone1,
-            lambda: self.moveAround([(0, 0, 4), (0, 0, -6)], speed=2)
+            lambda: moveAround([(0, 0, 4), (0, 0, -6)], speed=2)
         )
         self.setFunc(
             stone2,
-            lambda: self.moveAround([(0, 0, 2), (0, 0, -4)], speed=3)
+            lambda: moveAround([(0, 0, 2), (0, 0, -4)], speed=3)
         )
         self.setFunc(
             stone3,
-            lambda: self.moveAround([(0, 0, 2), (0, 0, -4)], speed=3)
+            lambda: moveAround([(0, 0, 2), (0, 0, -4)], speed=3)
         )
         obj.extend(stone1)
         obj.extend(stone2)
         obj.extend(stone3)
         obj.extend(self.plane(name="Grass", offset=(-2, 20, 20), point1=(0, 0, 0), point2=(2, 0, 0)))
+        air = self.generateAir(0, 11, -2, moveAround([(0, 0, 4), (0, 0, -6)], speed=2))
+        obj.append(air)
+        obj.append(self.generateWateringCan(0, 11, -2, air=air))
         return obj
 
     # マグマゾーン
@@ -771,9 +751,12 @@ class Terrain():
         red = self.plane(name="Red", offset=(-6, 4, -3), point1=(0, 0, 0), point2=(12, 32, 0))
         self.setFunc(
             red,
-            lambda: self.moveAround([(0, 0, 2.8)], speed=0.5)
+            lambda: moveAround([(0, 0, 2.8)], speed=0.5)
         )
         obj.extend(red)
+        air = self.generateAir(3, 30, -2, moveAround([(0, 0, 2.8)], speed=0.5))
+        obj.append(air)
+        obj.append(self.generateWateringCan(3, 30, -2, air=air))
         return obj
 
     # 前後左右避け
@@ -787,11 +770,11 @@ class Terrain():
         red2 = self.plane(name="Red", offset=(0, 30, 2), point1=(0, 0, 0), point2=(0, 0, 10))
         self.setFunc(
             red1,
-            lambda: self.moveAround([(0, 20, 0)], speed=8)
+            lambda: moveAround([(0, 20, 0)], speed=8)
         )
         self.setFunc(
             red2,
-            lambda: self.moveAround([(0, -20, 0)], speed=8)
+            lambda: moveAround([(0, -20, 0)], speed=8)
         )
         obj.extend(red1)
         obj.extend(red2)
@@ -799,14 +782,15 @@ class Terrain():
         red4 = self.plane(name="Red", offset=(12, 10, 6), point1=(0, 0, 0), point2=(0, 20, 6))
         self.setFunc(
             red3,
-            lambda: self.moveAround([(24, 0, 0)], speed=6)
+            lambda: moveAround([(24, 0, 0)], speed=6)
         )
         self.setFunc(
             red4,
-            lambda: self.moveAround([(-24, 0, 0)], speed=6)
+            lambda: moveAround([(-24, 0, 0)], speed=6)
         )
         obj.extend(red3)
         obj.extend(red4)
+        obj.append(self.generateWateringCan(-8, 20, 1))
         return obj
 
     # 壁キックアスレチック
@@ -822,6 +806,8 @@ class Terrain():
         obj.extend(self.plane(name="Red", offset=(0, 22, 4), point1=(0, 0, 0), point2=(0, 0, 20), step=8))
         obj.extend(self.plane(name="Stone", offset=(0, 22, 6), point1=(0, 0, 0), point2=(0, 0, 24), step=8))
         obj.extend(self.plane(name="Red", offset=(-4, 28, 0), point1=(0, 0, 0), point2=(8, 0, 28)))
+        #obj.append(self.generateWateringCan(0, 16, 2))
+        obj.append(self.generateWateringCan(0, 10, 30))
         return obj
 
     # 隙間くぐり
@@ -833,11 +819,11 @@ class Terrain():
         dart1 = self.plane(name="Dart", offset=(-2, 14, 0), point1=(0, 0, 0), point2=(4, 0, 0))
         self.setFunc(
             red1,
-            lambda: self.moveAround([(0, 0, -6)], speed=2)
+            lambda: moveAround([(0, 0, -6)], speed=2)
         )
         self.setFunc(
             dart1,
-            lambda: self.moveByCollision([(0, 0, -4)], speed=6)
+            lambda: moveByCollision([(0, 0, -4)], speed=6)
         )
         obj.extend(red1)
         obj.extend(dart1)
@@ -848,22 +834,25 @@ class Terrain():
         dart2 = self.plane(name="Dart", offset=(-2, 26, 0), point1=(0, 0, 0), point2=(4, 0, 0))
         self.setFunc(
             red2,
-            lambda: self.moveAround([(0, 0, -6)], speed=4)
+            lambda: moveAround([(0, 0, -6)], speed=4)
         )
         self.setFunc(
             dart2,
-            lambda: self.moveByCollision([(0, 0, -4)], speed=6)
+            lambda: moveByCollision([(0, 0, -4)], speed=6)
         )
         obj.extend(red2)
         obj.extend(dart2)
 
         obj.extend(self.plane(name="Red", offset=(-4, 32, 0), point1=(0, 0, 0), point2=(8, 0, 4)))
-        red2 = self.plane(name="Red", offset=(-4, 32, 12), point1=(0, 0, 0), point2=(8, 0, 6))
+        red3 = self.plane(name="Red", offset=(-4, 32, 12), point1=(0, 0, 0), point2=(8, 0, 6))
         self.setFunc(
-            red2,
-            lambda: self.moveAround([(0, 0, -6)], speed=6)
+            red3,
+            lambda: moveAround([(0, 0, -6)], speed=6)
         )
-        obj.extend(red2)
+        obj.extend(red3)
+        air = self.generateAir(-6, 20, 6, moveAround([(12, 0, 0)], speed=3))
+        obj.append(air)
+        obj.append(self.generateWateringCan(-6, 20, 6, air=air))
         return obj
 
     # 馬飛び
@@ -876,6 +865,7 @@ class Terrain():
         obj.extend(self.plane(name="Red", offset=(0, 23, 2), point1=(0, 0, 0), point2=(0, 0, 0)))
         obj.extend(self.plane(name="Red", offset=(0, 29, 3), point1=(0, 0, 0), point2=(0, 0, 0)))
         obj.extend(self.plane(name="Red", offset=(0, 35, 3), point1=(0, 0, 0), point2=(0, 0, 0)))
+        obj.append(self.generateWateringCan(0, 17, -1))
         return obj
 
     # 斜め
@@ -893,29 +883,32 @@ class Terrain():
         red5 = self.plane(name="Red", offset=(-4, 28, 4), point1=(0, 0, 0), point2=(8, 0, 0))
         self.setFunc(
             red1,
-            lambda: self.moveAround([(0, 8, 6), (0, 8, -6), (0, 8, 6), (0, 8, -6)], speed=4)
+            lambda: moveAround([(0, 8, 6), (0, 8, -6), (0, 8, 6), (0, 8, -6)], speed=4)
         )
         self.setFunc(
             red2,
-            lambda: self.moveAround([(0, -8, 6), (0, -8, -6), (0, -8, 6), (0, -8, -6)], speed=4)
+            lambda: moveAround([(0, -8, 6), (0, -8, -6), (0, -8, 6), (0, -8, -6)], speed=4)
         )
         self.setFunc(
             red3,
-            lambda: self.moveAround([(0, 8, 6), (0, 8, -6), (0, -8, 6), (0, -8, -6), (0, -8, 6), (0, -8, -6)], speed=4)
+            lambda: moveAround([(0, 8, 6), (0, 8, -6), (0, -8, 6), (0, -8, -6), (0, -8, 6), (0, -8, -6)], speed=4)
         )
         self.setFunc(
             red4,
-            lambda: self.moveAround([(0, -8, -6), (0, 8, 6), (0, 8, -6), (0, 8, 6), (0, 8, -6), (0, -8, 6), (0, -8, -6)], speed=4)
+            lambda: moveAround([(0, -8, -6), (0, 8, 6), (0, 8, -6), (0, 8, 6), (0, 8, -6), (0, -8, 6), (0, -8, -6)], speed=4)
         )
         self.setFunc(
             red5,
-            lambda: self.moveAround([(0, -8, -6), (0, -8, 6), (0, -8, -6), (0, 8, 6), (0, 8, -6), (0, 8, 6), (0, 8, -6)], speed=4)
+            lambda: moveAround([(0, -8, -6), (0, -8, 6), (0, -8, -6), (0, 8, 6), (0, 8, -6), (0, 8, 6), (0, 8, -6)], speed=4)
         )
         obj.extend(red1)
         obj.extend(red2)
         obj.extend(red3)
         obj.extend(red4)
         obj.extend(red5)
+        air = self.generateAir(0, 20, -4, moveAround([(0, 8, 6), (0, 8, -6), (0, -8, 6), (0, -8, -6), (0, -8, 6), (0, -8, -6)], speed=4))
+        obj.append(air)
+        obj.append(self.generateWateringCan(0, 20, -4, air=air))
         return obj
 
     # 不安定な足場にレーザー
@@ -930,27 +923,27 @@ class Terrain():
         red5 = self.plane(name="Red", offset=(2, 36, 2), point1=(0, 0, 0), point2=(0, 0, 6))
         self.setFunc(
             dart,
-            lambda: self.moveByCollision([(0, 0, -10)], speed=4)
+            lambda: moveByCollision([(0, 0, -10)], speed=4)
         )
         self.setFunc(
             red1,
-            lambda: self.moveAround([(8, 0, 0)], speed=2)
+            lambda: moveAround([(8, 0, 0)], speed=2)
         )
         self.setFunc(
             red2,
-            lambda: self.moveAround([(0, 32, 0)], speed=3)
+            lambda: moveAround([(0, 32, 0)], speed=3)
         )
         self.setFunc(
             red3,
-            lambda: self.moveAround([(0, 32, 0)], speed=5)
+            lambda: moveAround([(0, 32, 0)], speed=5)
         )
         self.setFunc(
             red4,
-            lambda: self.moveAround([(0, 32, 0)], speed=7)
+            lambda: moveAround([(0, 32, 0)], speed=7)
         )
         self.setFunc(
             red5,
-            lambda: self.moveAround([(0, -32, 0)], speed=5)
+            lambda: moveAround([(0, -32, 0)], speed=5)
         )
         obj.extend(dart)
         obj.extend(red1)
@@ -958,6 +951,9 @@ class Terrain():
         obj.extend(red3)
         obj.extend(red4)
         obj.extend(red5)
+        air = self.generateAir(-2, 8, 2, moveAround([(2, 4, 6), (2, 4, -6), (-2, 4, 6), (-2, 4, -6), (2, 4, 6), (2, 4, -6)], speed=8))
+        obj.append(air)
+        obj.append(self.generateWateringCan(-2, 8, 2, air=air))
         return obj
 
     # 上下挟み
@@ -968,7 +964,7 @@ class Terrain():
         dart1 = self.plane(name="Dart", offset=(0, 4, 0), point1=(0, 0, 0), point2=(0, 0, 0))
         self.setFunc(
             dart1,
-            lambda: self.moveByCollision([(0, 22, 0)], speed=3)
+            lambda: moveByCollision([(0, 22, 0)], speed=3)
         )
         obj.extend(dart1)
         obj.extend(self.plane(name="Red", offset=(-2, 10, 2), point1=(0, 0, 0), point2=(4, 0, 0)))
@@ -976,21 +972,24 @@ class Terrain():
         red1 = self.plane(name="Red", offset=(-4, 18, 10), point1=(0, 0, 0), point2=(8, 0, 6))
         self.setFunc(
             red1,
-            lambda: self.moveAround([(0, 0, -8)], speed=2)
+            lambda: moveAround([(0, 0, -8)], speed=2)
         )
         obj.extend(red1)
         red2 = self.plane(name="Red", offset=(-4, 32, 10), point1=(0, 0, 0), point2=(8, 0, 6))
         self.setFunc(
             red2,
-            lambda: self.moveAround([(0, 0, -8)], speed=2)
+            lambda: moveAround([(0, 0, -8)], speed=2)
         )
         obj.extend(red2)
         red3 = self.plane(name="Red", offset=(-4, 32, -10), point1=(0, 0, 0), point2=(8, 0, 2))
         self.setFunc(
             red3,
-            lambda: self.moveAround([(0, 0, 8)], speed=2)
+            lambda: moveAround([(0, 0, 8)], speed=2)
         )
         obj.extend(red3)
+        air = self.generateAir(0, 28, -2, moveAround([(0, 8, 0)], speed=4))
+        obj.append(air)
+        obj.append(self.generateWateringCan(0, 28, -2, air=air))
         return obj
 
     # おしまい
@@ -999,6 +998,7 @@ class Terrain():
         obj.extend(self.plane(name="Stone", offset=(-2, 4, 0), point1=(0, 0, 0), point2=(4, 8, 0)))
         obj.extend(self.plane(name="Dart", offset=(-2, 14, 0), point1=(0, 0, 0), point2=(4, 8, 0)))
         obj.extend(self.plane(name="Grass", offset=(-2, 24, 0), point1=(0, 0, 0), point2=(4, 12, 0)))
+        obj.append(self.generateWateringCan(0, 4, 2))
         return obj
 
     # ロビー
